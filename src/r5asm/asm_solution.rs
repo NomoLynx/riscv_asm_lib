@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    fmt::{Display, Formatter}, path::{Path, PathBuf},
+    fmt::{Display, Formatter}, path::{Path, PathBuf}, str::FromStr,
 };
 
 use crate::r5asm::{asm_error::AsmError, code_gen_config::CodeGenConfiguration};
@@ -8,21 +8,58 @@ pub use core_utils::file_object::FileObject;
 use core_utils::string::*;
 use core_utils::{filesystem::get_file_name_without_extension, number::get_u64_from_str};
 use parser_lib::ini::{get_ini_properties, parse_ini_from_file};
+use rust_macro::{Accessors, GetMut};
 
 use super::linker_config::LinkerConfig;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompileFileAction {
     None,
-    ProcessAsType,
+    TreeArray,
 }
 
-#[derive(Default)]
+impl FromStr for CompileFileAction {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match normalize_enum_lookup_key(s).to_lowercase().as_ref() {
+            "none" => Ok(CompileFileAction::None),
+            "treearray" => Ok(CompileFileAction::TreeArray),
+            _ => Err(()),
+        }
+    }
+}
+
+#[derive(Default, Accessors, GetMut)]
 pub struct FileAction {
     file_name: String,
     action: Vec<CompileFileAction>,
 }
 
-#[derive(Default)]
+impl FileAction {
+    pub fn new(file_name: &str, action: CompileFileAction) -> Self {
+        Self {
+            file_name: file_name.to_string(),
+            action: vec![action],
+        }
+    }
+
+    pub fn merge(&mut self, other: FileAction) {
+        for action in other.get_action() {
+            if !self.action.contains(action) {
+                self.action.push(action.clone());
+            }
+        }
+    }
+}
+
+impl From<(String, CompileFileAction)> for FileAction {
+    fn from(value: (String, CompileFileAction)) -> Self {
+        Self::new(&value.0, value.1)
+    }
+}
+
+#[derive(Default, Accessors, GetMut)]
 pub struct ASMSolution {
     container_path: Option<String>,
     main_file: FileObject, // FileObject is a struct that contains the file path and the file content
@@ -49,14 +86,6 @@ impl ASMSolution {
         }
     }
 
-    pub fn set_container_path(&mut self, path: &str) {
-        self.container_path = Some(path.to_string());
-    }
-
-    pub fn set_output_folder(&mut self, output_folder: &str) {
-        self.output_folder = Some(output_folder.to_string());
-    }
-
     pub fn add_file(&mut self, folder_name: &str, file: FileObject) {
         if !self.folder_name.contains_key(folder_name) {
             self.folder_name.insert(folder_name.to_string(), vec![]);
@@ -73,10 +102,6 @@ impl ASMSolution {
         }
     }
 
-    pub fn get_source_files(&self) -> &[FileObject] {
-        &self.source_files
-    }
-
     pub fn get_combined_source(&self) -> String {
         let mut combined = String::new();
         for (idx, file) in self.source_files.iter().enumerate() {
@@ -90,10 +115,6 @@ impl ASMSolution {
 
     pub fn has_multiple_source_files(&self) -> bool {
         self.source_files.len() > 1
-    }
-
-    pub fn get_main_file(&self) -> &FileObject {
-        &self.main_file
     }
 
     pub fn get_main_file_name(&self) -> String {
@@ -215,9 +236,19 @@ impl ASMSolution {
             .push(data_file);
     }
 
+    /// add file action to the solution, if file_action's file name is already present, it will be merged into existing actions
+    pub fn add_file_action(&mut self, file_action: FileAction) {
+        let file_name = file_action.get_file_name();
+        if let Some(existing_action) = self.file_actions.iter_mut().find(|fa| fa.get_file_name() == file_name) {
+            existing_action.merge(file_action);
+        } else {
+            self.file_actions.push(file_action);
+        }
+    }
+
     /// save to hard disk
     pub fn save_to_disk(&mut self, path: &str) {
-        self.set_container_path(path);
+        self.set_container_path(Some(path.to_string()));
 
         // create folder
         std::fs::create_dir_all(path).unwrap();
@@ -344,10 +375,10 @@ impl ASMSolution {
         let mut solution = ASMSolution::new(FileObject::new(&main_stem, "s", &main_content));
 
         let ini_base_folder_str = ini_base_folder.to_string_lossy().to_string();
-        solution.set_container_path(&ini_base_folder_str);
+        solution.set_container_path(Some(ini_base_folder_str));
 
         if let Some(output_folder) = output_folder_raw {
-            solution.set_output_folder(&output_folder);
+            solution.set_output_folder(Some(output_folder));
         }
 
         for item in source_paths {
@@ -372,6 +403,16 @@ impl ASMSolution {
                 .to_string();
 
             solution.add_source_file(FileObject::new(&file_stem, &ext, &content));
+        }
+
+        // get file actions for the solution
+        let file_action_properties = ini.get_properties_under_section("file_action");
+        for property in file_action_properties {
+            let file_name = property.get_name().clone();
+            let action_enum = CompileFileAction::from_str(property.get_value())
+                            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("invalid compile file action for file '{file_name}': '{}'", property.get_value())))?;
+            let file_action = (file_name, action_enum).into();
+            solution.get_file_actions_mut().push(file_action);
         }
 
         let mut config = CodeGenConfiguration::default();
