@@ -30,7 +30,7 @@ impl FromStr for CompileFileAction {
     }
 }
 
-#[derive(Default, Accessors, GetMut)]
+#[derive(Default, Debug, Clone, Accessors, GetMut)]
 pub struct FileAction {
     file_name: String,
     action: Vec<CompileFileAction>,
@@ -50,6 +50,10 @@ impl FileAction {
                 self.action.push(action.clone());
             }
         }
+    }
+
+    pub fn matches(&self, file_relative: &str) -> bool {
+        self.file_name == file_relative
     }
 }
 
@@ -481,6 +485,8 @@ impl ASMSolution {
                 .get_linker_config_mut()
                 .process_exteranl_function(&ini_base_folder);
         }
+
+        config.set_file_actions(solution.get_file_actions().clone());
 
         Ok((solution, config))
     }

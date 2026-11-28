@@ -1,3 +1,5 @@
+use crate::r5asm::asm_solution::FileAction;
+
 use super::elf_section::NoteSection;
 use super::linker_config::LinkerConfig;
 use super::macro_instruction::{self, *};
@@ -15,6 +17,7 @@ pub struct CodeGenConfiguration {
     note_section : NoteSection,
     marco_instruction_archive : MacroInstructionHashMap,
     external_function_versions: ExternalFunctionVersions,
+    file_actions: Vec<FileAction>,
 }
 
 impl CodeGenConfiguration {
@@ -32,6 +35,18 @@ impl CodeGenConfiguration {
     /// set replace pseudo code to true
     pub fn reset_replace_pseudo_code(&mut self) {
         self.set_replace_pseudo_code(true);
+    }
+
+    pub fn find_file_action(&self, file_relative: Option<String>) -> Option<&FileAction> {
+        if let Some(file_relative) = file_relative {
+            for action in &self.file_actions {
+                if action.matches(&file_relative) {
+                    return Some(action);
+                }
+            }
+        }
+        
+        None
     }
 
     pub fn get_marco_instruction_archive_mut(&mut self) -> &mut MacroInstructionHashMap {
@@ -62,7 +77,6 @@ impl CodeGenConfiguration {
     pub fn get_xlen(&self) -> u8 {
         self.linker_config.get_xlen()
     }
-
 }
 
 impl Default for CodeGenConfiguration {
@@ -80,6 +94,7 @@ impl Default for CodeGenConfiguration {
             linker_config : LinkerConfig::default(),
             marco_instruction_archive,
             external_function_versions: ExternalFunctionVersions::default(),
+            file_actions: Vec::new(),
         };
 
         r.reset_replace_pseudo_code();

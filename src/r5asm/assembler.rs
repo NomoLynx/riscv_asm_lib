@@ -12,6 +12,7 @@ use parser_lib::ini::{get_ini_properties, parse_ini_from_file};
 use parser_lib::markdown_lang::*;
 use pest::error::Error;
 use pest::error::LineColLocation;
+use crate::r5asm::asm_solution::CompileFileAction;
 use crate::r5asm::foreign_data::*;
 use crate::r5asm::state_machine_code::from_state1_to_asm;
 
@@ -261,24 +262,41 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
             part0.merge(&mut part1);
         }
 
-        // merge mermaid diagram packet files as type template in the data folder
+        // merge mermaid (1)state diagram and (2) diagram packet files 
+        // as type template in the data folder
         let folder = get_additional_file_and_folder(file_path).unwrap().0;
         let files = get_files_in_folder(&folder, ASM_MERMAID_FILE_EXTENSION);
+        let project_folder = get_file_containing_folder(file_path);
         for file in files {
-            let file_content = read_file_content(&file)
-                                        .map_err(|_| AsmError::IOError)?;
-            if let Ok(state) = parse_state_graph(&file_content) {
-                let data = from_state1_to_asm(&state)?;
-                let mut part1 = parse_asm(&data, config)?;
-                part0.merge(&mut part1);
+            let file_relative = relative_to_str_option(project_folder.as_ref().map(|x| x.as_str()), &file);
+            if let Some(file_action) = config.find_file_action(file_relative) {
+                let actions = file_action.get_action().as_slice();
+                match actions {
+                    [CompileFileAction::TreeArray] => {
+                        
+                    }
+                    _ => {
+                        return Err(AsmError::GeneralError((file!(), line!()).into(), 
+                            format!("Unsupported file action for file: {file_action:?}")));
+                    }
+                }
             }
-            else if parser_lib::mermaid_packet::parse_str(&file_content).is_ok() {
-                let data = generate_equ_statements_from_packet(&file)
-                    .map_err(|e| AsmError::GeneralError((file!(), line!()).into(), format!("packet file to asm code wrong: {e:?}")))?;
-                let data_str = format!(".data\r\n{}", data.join("\r\n"));
-                input = format!("{input}\r\n\r\n{}", data_str);
-                let mut part1 = parse_asm(&data_str, config)?;
-                part0.merge(&mut part1);
+            else {
+                let file_content = read_file_content(&file)
+                                            .map_err(|_| AsmError::IOError)?;
+                if let Ok(state) = parse_state_graph(&file_content) {
+                    let data = from_state1_to_asm(&state)?;
+                    let mut part1 = parse_asm(&data, config)?;
+                    part0.merge(&mut part1);
+                }
+                else if parser_lib::mermaid_packet::parse_str(&file_content).is_ok() {
+                    let data = generate_equ_statements_from_packet(&file)
+                        .map_err(|e| AsmError::GeneralError((file!(), line!()).into(), format!("packet file to asm code wrong: {e:?}")))?;
+                    let data_str = format!(".data\r\n{}", data.join("\r\n"));
+                    input = format!("{input}\r\n\r\n{}", data_str);
+                    let mut part1 = parse_asm(&data_str, config)?;
+                    part0.merge(&mut part1);
+                }
             }
         }
 
