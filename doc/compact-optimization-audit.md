@@ -199,10 +199,10 @@ the remaining 165 sources use their standalone/library routes. This gives
 
 | Library / optimization | Successful build groups | Observed native exit 42/142 |
 | --- | ---: | ---: |
-| Unchanged upstream / off | 168 / 168 | 142 / 144 |
-| Unchanged upstream / on | 168 / 168 | 106 / 144 |
-| Repaired upstream / off | 168 / 168 | 142 / 144 |
-| Repaired upstream / on | 168 / 168 | 142 / 144 |
+| Unchanged upstream / off | 168 / 168 | 143 / 144 |
+| Unchanged upstream / on | 168 / 168 | 107 / 144 |
+| Repaired upstream / off | 168 / 168 | 143 / 144 |
+| Repaired upstream / on | 168 / 168 | 143 / 144 |
 
 There are **zero new build failures, zero same-mode native regressions and
 zero compact-on failures among accepted baseline-off programs**.
@@ -217,8 +217,11 @@ Runtime used existing QEMU8.2.2 with
 `rv64,v=true,vlen=128,elen=64,zfh=true,zfhmin=true,zicond=true` and the existing
 RISC-V runtime library prefix. Enabling the available Zicond property corrected
 an initially missing target feature without changing code or installing tools.
-The unchanged BF16 and mixed scalar-crypto fixtures still have non-accepted
-guest outcomes; they are not normalized to passes.
+The scalar-crypto fixture additionally enables its declared
+`zbkb,zbkx,zknd,zkne,zknh,zksh` properties and returns 42 in all four lanes.
+Its earlier non-acceptance under the generic CPU profile remains preserved.
+The unchanged BF16 fixture still has a non-accepted guest outcome; it is not
+normalized to a pass.
 
 All ten focused library tests and the separate fixed-PLT integration test pass.
 The complete library host suite has **90 passing tests and the same three
