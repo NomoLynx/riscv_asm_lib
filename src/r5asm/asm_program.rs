@@ -228,8 +228,9 @@ impl AsmProgram {
         self.second_round_with_compact(config, unsafe { OPTIMIZE_TO_COMPACT_CODE })
     }
 
-    fn second_round_with_compact(&mut self, config:&mut CodeGenConfiguration, optimize_compact:bool) -> Result<(), AsmError> {
+    pub (crate) fn second_round_with_compact(&mut self, config:&mut CodeGenConfiguration, optimize_compact:bool) -> Result<(), AsmError> {
         let equals = self.get_equals();
+        let regs = Register::new();
         for section in self.sections.iter_mut() {
             if section.get_section_type() == SectionType::Text {
                 let mut new_item_list = Vec::default();
@@ -240,20 +241,11 @@ impl AsmProgram {
                     //replace the equ value
                     Self::replace_equ(&mut item, &equals, config)?;
 
-                    let mut expanded = if item.is_pseodu_inc() {
+                    let expanded = if item.is_pseodu_inc() {
                         Self::get_inc_from_pseduo(&item)?
                     } else {
                         vec![item]
                     };
-                    if optimize_compact {
-                        for expanded_item in &mut expanded {
-                            if let Some(inc) = expanded_item.get_inc() {
-                                if let Some(new_inc) = inc.convert_to_compact_for_target(*config.get_build_target()) {
-                                    expanded_item.set_inc(new_inc);
-                                }
-                            }
-                        }
-                    }
                     new_item_list.extend(expanded);
                 }
 
@@ -284,6 +276,42 @@ impl AsmProgram {
             }
 
             section.update_item_offset()?;  //update the offset for section item and length for the whole section
+        }
+
+        if optimize_compact {
+            for section in self.sections.iter_mut().filter(|section| section.get_section_type() == SectionType::Text) {
+                let protected_spans = {
+                    let instructions = section.get_instructions();
+                    let mut spans = Vec::new();
+                    for item in &instructions {
+                        let inc = item.get_inc().unwrap();
+                        if !matches!(inc.inc_type, InstructionTypes::B | InstructionTypes::J) {
+                            continue;
+                        }
+                        if let Some(displacement) = inc.get_imm_value_from_imm_string().filter(|value| *value != 0) {
+                            if let Some(target) = item.get_offset().checked_add_signed(displacement as isize) {
+                                if instructions.iter().any(|candidate| candidate.get_offset() == target) {
+                                    spans.push((item.get_offset().min(target), item.get_offset().max(target)));
+                                }
+                            }
+                        }
+                    }
+                    spans
+                };
+                for item in section.get_all_items_mut() {
+                    let offset = item.get_offset();
+                    // Literal branches to existing instructions must keep their byte displacement.
+                    if protected_spans.iter().any(|&(start, end)| start <= offset && offset <= end) {
+                        continue;
+                    }
+                    if let Some(inc) = item.get_inc() {
+                        if let Some(compact) = inc.convert_to_compact_with_registers(*config.get_build_target(), &regs) {
+                            item.set_inc(compact);
+                        }
+                    }
+                }
+                section.update_item_offset()?;
+            }
         }
 
         //replace label in jal, this has to be after call because previous code (e.g. call) can modify existing instruction's offset
@@ -944,7 +972,10 @@ impl AsmProgram {
     fn set_compact_elf_flag(&self, elf_file:&mut ElfFile) -> Result<(), AsmError> {
         for item in self.get_text_section_items() {
             if let Some(inc) = item.get_inc() {
-                if inc.is_generate && inc.get_op_code()?.is_compact_inc() {
+                if !inc.is_generate || inc.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
+                    continue;
+                }
+                if inc.get_op_code()?.is_compact_inc() {
                     elf_file.header.set_e_flags(elf_file.header.get_e_flags() | 1);
                     break;
                 }
@@ -1577,6 +1608,60 @@ impl AsmProgram {
                 } else {
                     assert_eq!(names, ["jal", "flw", "fsw"]);
                     assert_eq!(bytes.len(), 12);
+                }
+            }
+        }
+
+        #[test]
+        fn compact_elf_flags_preserve_vector_only_and_mixed_vector_programs() {
+            let vector = "vsetvli t0, t1, e32, m1, ta, ma\nvadd.vv v1, v2, v3\n";
+            let sources = [
+                (vector.to_string(), false),
+                (format!("{vector}c.addi x8, 1\n"), true),
+                (format!("c.addi x8, 1\n{vector}"), true),
+                (format!("{vector}addi x8, x8, 1\n"), false),
+                (format!("addi x8, x8, 1\n{vector}"), false),
+            ];
+            for enabled in [false, true] {
+                for (body, explicit_compact) in &sources {
+                    let source = format!(".text\n_start:\n{body}");
+                    let mut config = CodeGenConfiguration::default();
+                    let mut program = crate::r5asm::assembler::parse_asm(&source, &mut config).unwrap();
+                    program.second_round_with_compact(&mut config, enabled).unwrap();
+                    let bytes = program.generate_binary(&mut config)
+                        .unwrap_or_else(|error| panic!("compact={enabled}, {body}: {error:?}"));
+                    assert_eq!(&bytes[..5], b"\x7fELF\x02");
+                    let flags = u32::from_le_bytes(bytes[48..52].try_into().unwrap());
+                    let expected = *explicit_compact || (enabled && body.contains("addi x8, x8, 1"));
+                    assert_eq!(flags & 1 != 0, expected, "compact={enabled}, {body}");
+                }
+            }
+        }
+
+        #[test]
+        fn compact_numeric_control_preserves_existing_instruction_targets() {
+            let forward = ".text\n_start:\njal x0, 16\naddi a0, x0, 7\naddi a7, x0, 93\necall\ntarget:\naddi a0, x0, 42\naddi a7, x0, 93\necall\n";
+            let backward = ".text\n_start:\naddi x8, x0, 2\nloop:\naddi x8, x8, -1\nbne x8, x0, -4\necall\n";
+            for enabled in [false, true] {
+                for (source, target, expected_offset) in [
+                    (forward, "target", 16),
+                    (backward, "loop", if enabled { 2 } else { 4 }),
+                ] {
+                    let mut config = CodeGenConfiguration::default();
+                    let mut program = crate::r5asm::assembler::parse_asm(source, &mut config).unwrap();
+                    program.second_round_with_compact(&mut config, enabled).unwrap();
+                    program.update_section(SectionType::Text, 0);
+                    program.update_label_virtual_address(None).unwrap();
+                    let labels = program.get_labels().unwrap();
+                    assert_eq!(labels.get(target).unwrap().get_offset(), expected_offset);
+                    let items = program.get_text_section_items();
+                    let control = items.iter().find(|item| item.get_inc()
+                        .is_some_and(|inc| matches!(inc.name.as_str(), "jal" | "bne"))).unwrap();
+                    let codes = program.get_machine_code_list(control, &Register::new(), &labels).unwrap();
+                    assert_eq!(codes[0].get_size(), 4);
+                    if source == forward {
+                        assert_eq!(codes[0].to_vec(), 0x0100_006fu32.to_le_bytes());
+                    }
                 }
             }
         }

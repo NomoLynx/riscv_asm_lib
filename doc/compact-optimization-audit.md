@@ -108,6 +108,14 @@ RV32/RV64 support. This audit does not add RV128, Zcmop or Zclsd support.
   encoding, and emit exactly two bytes for supported compressed instructions.
 - Keep relocation-bearing instructions and symbolic control transfers in
   their original form. This repair does not add branch relaxation.
+- Expand pseudo/call instructions before compaction. A numeric control
+  displacement targeting an existing instruction freezes that original span,
+  preserving its byte displacement and landing instruction. Other raw
+  displacements retain their declared byte contract, including the explicitly
+  optimized-only fixture.
+- Keep assembler-generated PLT0/PLT entries at their declared 32-/16-byte
+  sizes by emitting their instructions without compaction. Ordinary user
+  snippets retain the existing opt-in behavior.
 - Do not introduce reserved encodings or substitute microarchitectural HINTs
   for ordinary instructions. Explicit legal HINT encodings remain distinct
   from optimization eligibility.
@@ -163,3 +171,80 @@ The exact BF16 expected/actual encodings and selector mismatch reproduce on
 the unchanged baseline. No BF16 expectation, input or opcode field is changed.
 Earlier attempts, actual ELF/source/builder hashes and raw exits are retained
 in the local validation evidence, not embedded in immutable fixtures.
+
+## PR review follow-up
+
+The review's `vsetvli` error reproduced during actual ELF generation with
+optimization **disabled**. The new ELF-flag scan had used scalar opcode lookup
+for RVV instructions, despite their separate vector emitter. It now skips that
+instruction family before scalar lookup; unknown scalar errors remain visible.
+An actual-ELF regression covers vector-only and both vector/compressed orderings,
+with optimization off/on.
+
+Full-corpus testing additionally exposed fixed-PLT size mismatches and
+`unit_tests/jal2.s` returning 0 after compaction moved the landing instruction
+of its literal `j 16`. Both defects have failing-before/passing-after
+regressions. PLT templates use explicit fixed-width emission without changing
+the process-global flag. Numeric spans retain their original layout rather
+than silently retargeting an immediate. One shared register table per pass
+also avoids repeated allocation in dense generated sources.
+
+### Complete existing corpus
+
+The clean `test_code_data` base `4a6054c628af28a0d7f2623bbfe54f4947b8a57a`
+contains **170 tracked assembly sources and three manifests**, with no missing
+tracked inputs. Five source members are compiled through the three manifests;
+the remaining 165 sources use their standalone/library routes. This gives
+**168 build groups**, with real companions preserved.
+
+| Library / optimization | Successful build groups | Observed native exit 42/142 |
+| --- | ---: | ---: |
+| Unchanged upstream / off | 168 / 168 | 142 / 144 |
+| Unchanged upstream / on | 168 / 168 | 106 / 144 |
+| Repaired upstream / off | 168 / 168 | 142 / 144 |
+| Repaired upstream / on | 168 / 168 | 142 / 144 |
+
+There are **zero new build failures, zero same-mode native regressions and
+zero compact-on failures among accepted baseline-off programs**.
+The 144 native cases include 141 non-interactive RV64 unit/vector/spill cases
+and all three real manifest programs. The shared-library manifest uses the
+corresponding lane's actual `lib0.so`; the multi-source and state-diagram
+manifests each return 42 in all four lanes. Other libraries/demos and the
+three explicitly RV32 generated sources have separate build-only evidence.
+The ELF64-only writer is still not an RV32-native acceptance route.
+
+Runtime used existing QEMU8.2.2 with
+`rv64,v=true,vlen=128,elen=64,zfh=true,zfhmin=true,zicond=true` and the existing
+RISC-V runtime library prefix. Enabling the available Zicond property corrected
+an initially missing target feature without changing code or installing tools.
+The unchanged BF16 and mixed scalar-crypto fixtures still have non-accepted
+guest outcomes; they are not normalized to passes.
+
+All ten focused library tests and the separate fixed-PLT integration test pass.
+The complete library host suite has **90 passing tests and the same three
+pre-existing BF16 failures** listed above. The same installed Rust/local-only
+lock arrangement is used; no dependency source, committed lockfile or tooling
+snapshot is changed.
+
+Builds use two workers, a 45-second per-build bound and a 1,500-second attempt
+budget. Guests use a 12-second bound. Earlier failed attempts, including the
+dense-source timeout, remain preserved. Unchanged baseline source-build results
+are reused only with matching exact checkout/companion hashes; final repaired
+groups are freshly rebuilt. Manifest retry corrected the validation driver's
+Windows extended-path handling, not the fixture or production library.
+
+### Fixture ownership
+
+Both assembly sources are removed from this library and moved unchanged in
+[NomoLynx/test_code_data#20](https://github.com/NomoLynx/test_code_data/pull/20).
+The committed Git blobs are byte-for-byte equal to this PR's earlier versions:
+
+| Source | Committed Git-blob SHA256 |
+| --- | --- |
+| compact_native.s | `55ee0b8df1087564e15a57e02a15a11ece340896513554a187a143d567c8ecda` |
+| compact_native_offsets.s | `2ca30c6b734adf444f756d1fe729de3119663fbb8772873cbbfaed1d874076ee` |
+
+Windows working-copy hashes and actual compiled input hashes are recorded
+separately because existing Git newline attributes can affect checkout bytes.
+All three final moved-fixture executions still return 42. The example refuses
+the literal-offset fixture with optimization off before producing an ELF.

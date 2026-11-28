@@ -3,7 +3,7 @@ use std::fmt::{self, Debug, Formatter};
 use rust_macro_internal::md2struct;
 use super::super::{
     alignment::*,
-    assembler::build_asm_snippet,
+    assembler::build_asm_snippet_with_compact,
     traits::{
         section_name_trait::SectionNameTrait,
         section_size_trait::SectionSizeTrait,
@@ -59,7 +59,8 @@ impl ELFPLTSection {
             ("printf".to_string(), format!("{}", got_plt_base + got_slot_size * 2))   //printf is just a placeholder for the external symbol reference, it can be any value
         ].to_vec().into();
 
-        let mut code = build_asm_snippet(& include_str!("../../data/dynamic_plt0.s"), &parameters).unwrap();
+        // PLT addresses are laid out using fixed-width 32-bit instructions.
+        let mut code = build_asm_snippet_with_compact(& include_str!("../../data/dynamic_plt0.s"), &parameters, false).unwrap();
 
         let plt_stub_size = Self::PLT_ENTRY_SIZE; // each plt stub is 16 bytes
         let plt0_size = Self::PLT0_SIZE; // plt0 is 32 bytes
@@ -69,7 +70,7 @@ impl ELFPLTSection {
             let params = 
                 [("pc".to_string(), format!("{}", self.plt_base_addr + plt0_size as u64 + (i as u64 * plt_stub_size as u64))),
                 (("printf".to_string(), format!("{}", got_plt_base + (i as u64 + 2) * got_slot_size)))].to_vec().into();
-            let new_code = build_asm_snippet(& include_str!("../../data/dynamic_pltn.s"), &params).unwrap();
+            let new_code = build_asm_snippet_with_compact(& include_str!("../../data/dynamic_pltn.s"), &params, false).unwrap();
             code.extend(new_code);
         }
 

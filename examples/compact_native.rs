@@ -7,6 +7,11 @@ fn run() -> Result<(), String> {
         return Err("usage: compact_native <input.s> <new-output.elf> <on|off> (RV64 only)".into());
     }
     let input = fs::canonicalize(&args[1]).map_err(|error| format!("input: {error}"))?;
+    if input.file_stem().and_then(|name| name.to_str()) == Some("compact_native_offsets")
+        && args[3] != "on"
+    {
+        return Err("compact_native_offsets.s requires compact optimization on".into());
+    }
     let output = PathBuf::from(&args[2]);
     if output.exists() {
         return Err(format!("refusing to overwrite {}", output.display()));

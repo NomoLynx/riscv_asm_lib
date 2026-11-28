@@ -2256,6 +2256,10 @@ impl Instruction {
 
     /// Try a semantics-preserving C conversion for build_target 4 (RV32) or 8 (RV64).
     pub fn convert_to_compact_for_target(&self, build_target:u8) -> Option<Instruction> {
+        self.convert_to_compact_with_registers(build_target, &Register::new())
+    }
+
+    pub (crate) fn convert_to_compact_with_registers(&self, build_target:u8, regs:&Register) -> Option<Instruction> {
         use InstructionRegisterName::{Rd, Rs1, Rs2};
         let op = self.get_op_code().ok()?;
         if !op.has_compact_equ() || !matches!(build_target, 4 | 8)
@@ -2263,7 +2267,6 @@ impl Instruction {
         {
             return None;
         }
-        let regs = Register::new();
         let register_id = |name:&Option<String>, floating:bool| {
             let name = name.as_ref()?;
             let valid = if floating { Register::is_float_register_name(name) }

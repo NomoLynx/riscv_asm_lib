@@ -597,12 +597,16 @@ mod tests {
 }
 
 pub fn build_asm_snippet(input:&str, parameters:&BuildSnippetParameters) -> Result<Vec<u8>, AsmError> {
+    build_asm_snippet_with_compact(input, parameters, unsafe { super::OPTIMIZE_TO_COMPACT_CODE })
+}
+
+pub (crate) fn build_asm_snippet_with_compact(input:&str, parameters:&BuildSnippetParameters, optimize_compact:bool) -> Result<Vec<u8>, AsmError> {
     debug_str("Build asm snippet...");
     debug_string(format!("Parameters: {:?}", parameters));
     let mut config = CodeGenConfiguration::default();
     match parse_asm(input, &mut config) {
         Ok(mut ast) => {
-            ast.second_round(&mut config)?;
+            ast.second_round_with_compact(&mut config, optimize_compact)?;
             ast.third_round()?;
 
             let pc = parameters.get_pc().unwrap_or(0);
