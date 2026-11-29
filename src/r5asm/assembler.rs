@@ -1,18 +1,14 @@
-use std::path::{Path, PathBuf};
-
-use core_utils::file_object::FileObject;
-use core_utils::string::string_to_bool;
-use core_utils::number::get_u64_from_str;
 use core_utils::filesystem::*;
+use parser_lib::mermaid_flow::parse_flowchart_from_path;
 use parser_lib::mermaid_state::parse_state_graph;
 use pest::Parser;
 
 use core_utils::debug::*;
-use parser_lib::ini::{get_ini_properties, parse_ini_from_file};
 use parser_lib::markdown_lang::*;
 use pest::error::Error;
 use pest::error::LineColLocation;
 use crate::r5asm::asm_solution::CompileFileAction;
+use crate::r5asm::foreign_data::flowchart_data::FlowchartAsm;
 use crate::r5asm::foreign_data::*;
 use crate::r5asm::state_machine_code::from_state1_to_asm;
 
@@ -273,7 +269,14 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
                 let actions = file_action.get_action().as_slice();
                 match actions {
                     [CompileFileAction::TreeArray] => {
-                        
+                        // parse flowchart from file
+                        let flowchart = parse_flowchart_from_path(&file)
+                            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to parse flowchart from file")))?;
+                        let flow_asm = FlowchartAsm::from_flowchart(&flowchart)
+                            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to convert flowchart to flowchartAsm")))?;
+                        let asm_code = flow_asm.to_asm_data_section_code(& config.into())?;
+                        let mut part1 = parse_asm(&asm_code, config)?;
+                        part0.merge(&mut part1);
                     }
                     _ => {
                         return Err(AsmError::GeneralError((file!(), line!()).into(), 
@@ -334,7 +337,9 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
 /// build asm snippet from input string, it will parse the input and generate binary code
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::path::Path;
+
+use super::*;
 
     #[test]
     fn pest_error_to_line_reports_source_line_not_offset() {

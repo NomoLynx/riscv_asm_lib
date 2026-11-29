@@ -117,6 +117,8 @@ impl ASMSolution {
         combined
     }
 
+    /// Returns `true` if the solution contains more than one source (.s) file, 
+    /// otherwise returns `false`.
     pub fn has_multiple_source_files(&self) -> bool {
         self.source_files.len() > 1
     }
