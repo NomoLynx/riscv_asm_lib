@@ -12,6 +12,7 @@ pub (crate) type BuildTarget = u8;
 pub struct CodeGenConfiguration {
     replace_pseudo_code : bool,
     generate_bin_and_code: bool,
+    optimize_to_compact_code: bool,
     build_target : BuildTarget,
     linker_config : LinkerConfig,
     note_section : NoteSection,
@@ -89,6 +90,7 @@ impl Default for CodeGenConfiguration {
         let mut r = Self { 
             replace_pseudo_code: true, 
             generate_bin_and_code : false, 
+            optimize_to_compact_code: unsafe { super::OPTIMIZE_TO_COMPACT_CODE },
             build_target : 8, 
             note_section : NoteSection::new_tspt(),
             linker_config : LinkerConfig::default(),

@@ -222,16 +222,17 @@ Controls ELF output such as virtual address layout, shared-library mode, `SONAME
 
 ---
 
-## Global optimization flags
+## Optimization flags
 
-The library exposes global flags for optimization toggles that can be set once at startup before assembly begins:
+Code generation optimizations are controlled per build through `CodeGenConfiguration`:
 
 ```rust
-unsafe { riscv_asm_lib::r5asm::OPTIMIZE_CODE_GEN = true; }
-unsafe { riscv_asm_lib::r5asm::OPTIMIZE_TO_COMPACT_CODE = true; }
+let mut config = riscv_asm_lib::r5asm::code_gen_config::CodeGenConfiguration::default();
+config.set_optimize_to_compact_code(true);
 ```
 
-These are intended for program-wide configuration and are meant to be set before concurrent assembly work begins.
+`OPTIMIZE_CODE_GEN` and `OPTIMIZE_TO_COMPACT_CODE` still exist for process-wide defaults.
+When set before creating `CodeGenConfiguration`, they seed the initial config values.
 
 ---
 

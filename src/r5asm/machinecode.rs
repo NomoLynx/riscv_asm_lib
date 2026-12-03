@@ -20,7 +20,16 @@ impl MachineCode {
         if machine_code_str.chars().all(|x| x == '0' || x=='1') {
             let machine_code = u32::from_str_radix(machine_code_str, 2)
                                     .map_err(|_| AsmError::ConversionFailed((file!(), line!()).into(), format!("cannot convert {machine_code_str} to machine code.")))?;
-            Ok(Self::new(machine_code, offset))
+            if machine_code_str.len() == 16 {
+                let bytes = (machine_code as u16).to_le_bytes().to_vec();
+                Ok(Self {
+                    code: MachineCodeData::Bytes(bytes),
+                    offset,
+                })
+            }
+            else {
+                Ok(Self::new(machine_code, offset))
+            }
         }
         else {
             error_string(format!("parameter error when converting {machine_code_str} to machine code"));

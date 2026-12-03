@@ -254,6 +254,17 @@ fcvt.s.bf16 fa2, fa3\n";
     }
 
     #[test]
+    fn test_jal_with_rd_and_offset_parses() {
+        let mut config = code_gen_config::CodeGenConfiguration::default();
+        let jal = instruction::Instruction::from_string("jal x0, 0", &mut config)
+            .expect("jal with destination register and offset should parse");
+        assert_eq!(jal.len(), 1);
+        assert_eq!(jal[0].get_instruction_name(), "jal");
+        assert_eq!(jal[0].get_r0().map(String::as_str), Some("x0"));
+        assert_eq!(jal[0].get_imm().and_then(|imm| imm.get_value()), Some("0".to_string()));
+    }
+
+    #[test]
     fn test_zba_instruction_parser_acceptance() {
         let cases = [
             "add.uw x1, x2, x3",

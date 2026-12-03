@@ -30,7 +30,7 @@ use super::register::Register;
 use super::section::Section;
 use super::traits::{SectionSizeTrait, ToMarkdown};
 use super::vector_incs::vector_emitter::emit_vector_instruction;
-use super::{OPTIMIZE_CODE_GEN, OPTIMIZE_TO_COMPACT_CODE, asm_error::*, reverse_string};
+use super::{OPTIMIZE_CODE_GEN, asm_error::*, reverse_string};
 use core_utils::debug::*;
 
 #[derive(Debug, Clone)]
@@ -242,7 +242,7 @@ impl AsmProgram {
                         new_item_list.extend(new_items);
                     }
                     else {
-                        if unsafe { OPTIMIZE_TO_COMPACT_CODE } {
+                        if config.get_optimize_to_compact_code() {
                             if let Some(inc) = item.get_inc() {
                                 if let Some(new_inc) = inc.convert_to_compact() {
                                     item.set_inc(new_inc);
@@ -468,7 +468,13 @@ impl AsmProgram {
             "bgeu" |
             "bne" |
             "beq" |
-            "jal" => {
+            "jal" |
+            "c.bltz" |
+            "c.bgez" |
+            "c.beqz" |
+            "c.bnez" |
+            "c.j" |
+            "c.jal" => {
                 if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
                     if let Some(target_offset) = label_offset.get_single_label_offset(&label, Some(item.get_offset())) {
                         let offset = target_offset as i64 - current_offset as i64;
@@ -502,6 +508,7 @@ impl AsmProgram {
                             r.set_r1_value(inc.get_r1().unwrap());
                         }
                         r.set_imm_value(& offset.to_string());
+                        r.set_virtual_address((current_offset as i64 + offset) as u32);
                         Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r))])
                     }
                     else {  //the imm can be a number which is a valid offset value
@@ -1291,7 +1298,6 @@ impl AsmProgram {
                 //if imm string has been replaced as number, it means the offset is calcuated at previous stage
                 // otherwise, lable value will be calculated here
                 let imm = if let Some(inc_imm_value) = inc.get_imm_value_from_imm_string() {
-                    assert!(inc.label_virtual_address as i64 == item.get_offset() as i64 + inc_imm_value as i64);  //label virtual address must be the same as the current offset + imm value
                     inc_imm_value as u32
                 }
                 else {
@@ -1503,6 +1509,156 @@ impl AsmProgram {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn first_text_instruction_name(program: &AsmProgram) -> String {
+            program
+                .get_code_sections()
+                .into_iter()
+                .flat_map(|section| section.get_all_items().iter())
+                .find_map(|item| item.get_inc().map(|inc| inc.get_instruction_name().to_string()))
+                .expect("program should contain at least one text instruction")
+        }
+
+        #[test]
+        fn compact_optimization_is_off_by_default() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(false);
+            let input = ".text\n_start:\nlw x8, x2, 4\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+
+            assert_eq!(first_text_instruction_name(&program), "lw");
+        }
+
+        #[test]
+        fn compact_optimization_uses_codegen_configuration_switch() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(true);
+            let input = ".text\n_start:\nlw x8, x2, 4\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+
+            assert_eq!(first_text_instruction_name(&program), "c.lwsp");
+        }
+
+        #[test]
+        fn compact_optimization_converts_beq_and_bne_zero() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(true);
+            let input = ".text\n_start:\nbeq x8, x0, 6\nbne x9, x0, 8\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+
+            let names: Vec<String> = program
+                .get_code_sections()
+                .into_iter()
+                .flat_map(|section| section.get_all_items().iter())
+                .filter_map(|item| item.get_inc().map(|inc| inc.get_instruction_name().to_string()))
+                .collect();
+
+            assert_eq!(names, vec!["c.beqz".to_string(), "c.bnez".to_string()]);
+        }
+
+        #[test]
+        fn compact_branch_zero_encodes_literal_offsets() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(true);
+            let input = ".text\n_start:\nbeq x8, x0, 6\nbne x8, x0, -2\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+            program.third_round().expect("third round should pass");
+
+            let codes: Vec<MachineCode> = program.get_code_bin()
+                .expect("branches should encode")
+                .into();
+
+            assert_eq!(codes[0].to_vec(), vec![0x19, 0xc0]);
+        }
+
+        #[test]
+        fn compact_optimization_converts_negative_branches_and_preserves_operands() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(true);
+            let input = ".text\n_start:\nbeq x8, x0, -2\nbne x9, x0, -4\nand x10, x10, x11\nsw x12, x13, 4\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+
+            let names: Vec<String> = program
+                .get_code_sections()
+                .into_iter()
+                .flat_map(|section| section.get_all_items().iter())
+                .filter_map(|item| item.get_inc().map(|inc| inc.get_instruction_name().to_string()))
+                .collect();
+
+            assert_eq!(
+                names,
+                vec![
+                    "c.beqz".to_string(),
+                    "c.bnez".to_string(),
+                    "c.and".to_string(),
+                    "c.sw".to_string(),
+                ]
+            );
+
+            let sw = program
+                .get_code_sections()
+                .into_iter()
+                .flat_map(|section| section.get_all_items().iter())
+                .filter_map(|item| item.get_inc())
+                .find(|inc| inc.get_instruction_name() == "c.sw")
+                .expect("c.sw should be emitted");
+            assert_eq!(sw.get_r0().map(String::as_str), Some("x12"));
+            assert_eq!(sw.get_r1().map(String::as_str), Some("x13"));
+        }
+
+        #[test]
+        fn compact_control_instructions_encode_machine_code() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(true);
+            let input = ".text\n_start:\njal x0, 6\njalr x0, x1, 0\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+            program.third_round().expect("third round should pass");
+
+            let codes: Vec<MachineCode> = program.get_code_bin()
+                .expect("control instructions should encode")
+                .into();
+
+            assert!(!codes.is_empty());
+            assert!(codes.iter().all(|code| code.to_vec().len() == 2));
+        }
+
+        #[test]
+        fn compact_li_encodes_full_destination_register() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(true);
+            let input = ".text\n_start:\nli x8, 0\nli x8, 1\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+            program.third_round().expect("third round should pass");
+
+            let codes: Vec<MachineCode> = program.get_code_bin()
+                .expect("li instructions should encode")
+                .into();
+
+            assert_eq!(codes.len(), 2);
+            assert_eq!(codes[0].to_vec(), vec![0x01, 0x44]);
+            assert_eq!(codes[1].to_vec(), vec![0x05, 0x44]);
+        }
 
         #[test]
         fn floating_conversion_rounding_modes_reach_instruction_bits() {

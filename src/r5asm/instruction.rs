@@ -2256,10 +2256,10 @@ impl Instruction {
         if op_code.has_compact_equ() {
             match op_code {
                 OpCode::Lw => {
-                    if self.is_imm_value_within(7, 2)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
+                    if self.is_unsigned_imm_within(252, 4)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
                         self.create_compact_inc_from_current("c.lwsp", 7, 2)
                     }
-                    else if self.is_imm_value_within(6, 2)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
+                    else if self.is_unsigned_imm_within(124, 4)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
                         self.create_compact_inc_from_current_2regs("c.lw", 6, 2)
                     }
                     else {
@@ -2267,10 +2267,10 @@ impl Instruction {
                     }
                 }
                 OpCode::Ld => {
-                    if self.is_imm_value_within(8, 3)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
+                    if self.is_unsigned_imm_within(504, 8)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
                         self.create_compact_inc_from_current("c.ldsp", 8, 3)
                     }
-                    else if self.is_imm_value_within(7, 3)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
+                    else if self.is_unsigned_imm_within(248, 8)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
                         self.create_compact_inc_from_current_2regs("c.ld" ,7, 3)
                     }
                     else {
@@ -2278,10 +2278,10 @@ impl Instruction {
                     }
                 }
                 OpCode::Flw => {
-                    if self.is_imm_value_within(8, 3)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
+                    if self.is_unsigned_imm_within(252, 4)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
                         self.create_compact_inc_from_current("c.flwsp",8, 3)
                     }
-                    else if self.is_imm_value_within(6, 2)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
+                    else if self.is_unsigned_imm_within(124, 4)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
                         self.create_compact_inc_from_current_2regs("c.flw", 6, 2)
                     }
                     else {
@@ -2289,10 +2289,10 @@ impl Instruction {
                     }
                 }
                 OpCode::Fld => {
-                    if self.is_imm_value_within(8, 3)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
+                    if self.is_unsigned_imm_within(504, 8)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
                         self.create_compact_inc_from_current("c.fldsp", 8, 3)
                     }
-                    else if self.is_imm_value_within(7, 3)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
+                    else if self.is_unsigned_imm_within(248, 8)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
                         self.create_compact_inc_from_current_2regs("c.fld", 7, 3)
                     }
                     else {
@@ -2300,54 +2300,74 @@ impl Instruction {
                     }
                 }
                 OpCode::Sw => {
-                    if self.is_imm_value_within(7, 2)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
-                        self.create_compact_inc_from_current("c.swsp", 7, 2)
+                    if self.is_unsigned_imm_within(252, 4)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
+                        let mut r = self.create_compact_inc_from_current("c.swsp", 7, 2)?;
+                        r.r0_name = self.r0_name.clone();
+                        Some(r)
                     }
-                    else if self.is_imm_value_within(6, 2)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.sw", 6, 2)
+                    else if self.is_unsigned_imm_within(124, 4)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
+                        let mut r = self.create_compact_inc_from_current("c.sw", 6, 2)?;
+                        r.r1_name = self.r1_name.clone();
+                        r.r0_name = self.r0_name.clone();
+                        Some(r)
                     }
                     else {
                         None
                     }
                 }
                 OpCode::Sd => {
-                    if self.is_imm_value_within(8, 3)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
-                        self.create_compact_inc_from_current("c.sdsp", 8, 3)
+                    if self.is_unsigned_imm_within(504, 8)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
+                        let mut r = self.create_compact_inc_from_current("c.sdsp", 8, 3)?;
+                        r.r0_name = self.r0_name.clone();
+                        Some(r)
                     }
-                    else if self.is_imm_value_within(7, 3)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.sd", 7, 3)
+                    else if self.is_unsigned_imm_within(248, 8)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
+                        let mut r = self.create_compact_inc_from_current("c.sd", 7, 3)?;
+                        r.r1_name = self.r1_name.clone();
+                        r.r0_name = self.r0_name.clone();
+                        Some(r)
                     }
                     else {
                         None
                     }
                 }
                 OpCode::Fsw => {
-                    if self.is_imm_value_within(7, 2)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
-                        self.create_compact_inc_from_current("c.fswsp", 7, 2)
+                    if self.is_unsigned_imm_within(252, 4)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
+                        let mut r = self.create_compact_inc_from_current("c.fswsp", 7, 2)?;
+                        r.r0_name = self.r0_name.clone();
+                        Some(r)
                     }
-                    else if self.is_imm_value_within(6, 2)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.fsw", 6, 2)
+                    else if self.is_unsigned_imm_within(124, 4)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
+                        let mut r = self.create_compact_inc_from_current("c.fsw", 6, 2)?;
+                        r.r1_name = self.r1_name.clone();
+                        r.r0_name = self.r0_name.clone();
+                        Some(r)
                     }
                     else {
                         None
                     }
                 }
                 OpCode::Fsd => {
-                    if self.is_imm_value_within(8, 3)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
-                        self.create_compact_inc_from_current("c.fsdsp", 8, 3)
+                    if self.is_unsigned_imm_within(504, 8)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 2 {
+                        let mut r = self.create_compact_inc_from_current("c.fsdsp", 8, 3)?;
+                        r.r0_name = self.r0_name.clone();
+                        Some(r)
                     }
-                    else if self.is_imm_value_within(7, 3)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.fsd", 7, 3)
+                    else if self.is_unsigned_imm_within(248, 8)? && regs.is_compact_reg(self.r1_name.as_ref()) && regs.is_compact_reg(self.r0_name.as_ref()) {
+                        let mut r = self.create_compact_inc_from_current("c.fsd", 7, 3)?;
+                        r.r1_name = self.r1_name.clone();
+                        r.r0_name = self.r0_name.clone();
+                        Some(r)
                     }
                     else {
                         None
                     }
                 }
                 OpCode::Jal => {
-                    if self.is_imm_value_within(1, 11)? && regs.get_register_value(self.r0_name.as_ref()).ok()? == 0 {
+                    if self.is_signed_imm_within(-2048, 2046)? && (self.imm_to_i64().ok()? % 2 == 0) && regs.get_register_value(self.r0_name.as_ref()).ok()? == 0 {
                         self.create_compact_inc_from_current_only_imm("c.j", 1, 11)
                     }
-                    else if self.is_imm_value_within(1, 11)? && regs.get_register_value(self.r0_name.as_ref()).ok()? == 1 {
+                    else if self.is_signed_imm_within(-2048, 2046)? && (self.imm_to_i64().ok()? % 2 == 0) && regs.get_register_value(self.r0_name.as_ref()).ok()? == 1 {
                         self.create_compact_inc_from_current_only_imm("c.jal", 1, 11)
                     }
                     else {
@@ -2355,7 +2375,7 @@ impl Instruction {
                     }
                 }
                 OpCode::Jalr => {
-                    if self.imm_to_u32().ok()? == 0 && regs.get_register_value(self.r0_name.as_ref()).ok()? == 0 {
+                    if self.imm_to_i64().ok()? == 0 && regs.get_register_value(self.r0_name.as_ref()).ok()? == 0 && regs.get_register_value(self.r1_name.as_ref()).ok()? != 0 {
                         let c = BasicInstructionExtensions::CompactInstructions; 
                         let (inc, ty) = Self::get_inc_and_inc_type("c.jr").ok()?;
                         let mut r = Instruction::new(inc, ty, c);
@@ -2363,7 +2383,7 @@ impl Instruction {
                         r.set_imm(Some(format!("{}", 0).into()));
                         Some(r)
                     }
-                    else if self.imm_to_u32().ok()? == 0 && regs.get_register_value(self.r0_name.as_ref()).ok()? == 1 {
+                    else if self.imm_to_i64().ok()? == 0 && regs.get_register_value(self.r0_name.as_ref()).ok()? == 1 && regs.get_register_value(self.r1_name.as_ref()).ok()? != 0 {
                         let c = BasicInstructionExtensions::CompactInstructions; 
                         let (inc, ty) = Self::get_inc_and_inc_type("c.jalr").ok()?;
                         let mut r = Instruction::new(inc, ty, c);
@@ -2376,32 +2396,36 @@ impl Instruction {
                     }
                 }
                 OpCode::Beq => {
-                    if self.is_imm_value_within(8, 1)? && regs.get_register_value(self.r0_name.as_ref()).ok()? == 0 && regs.is_compact_reg(self.r0_name.as_ref()) {
-                        self.create_compact_inc_from_current("c.beqz", 8, 1)
+                    if self.is_signed_imm_within(-256, 254)? && self.imm_to_i64().ok()? % 2 == 0 && regs.get_register_value(self.r1_name.as_ref()).ok()? == 0 && regs.is_compact_reg(self.r0_name.as_ref()) {
+                        let mut r = self.create_compact_inc_from_current("c.beqz", 0, 0)?;
+                        r.set_imm(Some(format!("{}", self.imm_to_i64().ok()?).into()));
+                        Some(r)
                     }
                     else {
                         None
                     }
                 }
                 OpCode::Bne => {
-                    if self.is_imm_value_within(8, 1)? && regs.get_register_value(self.r0_name.as_ref()).ok()? == 0 && regs.is_compact_reg(self.r0_name.as_ref()) {
-                        self.create_compact_inc_from_current("c.bnez", 8, 1)
+                    if self.is_signed_imm_within(-256, 254)? && self.imm_to_i64().ok()? % 2 == 0 && regs.get_register_value(self.r1_name.as_ref()).ok()? == 0 && regs.is_compact_reg(self.r0_name.as_ref()) {
+                        let mut r = self.create_compact_inc_from_current("c.bnez", 0, 0)?;
+                        r.set_imm(Some(format!("{}", self.imm_to_i64().ok()?).into()));
+                        Some(r)
                     }
                     else {
                         None
                     }
                 }
                 OpCode::Addi => {
-                    if self.is_imm_value_within(5, 0)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 0 {
+                    if self.is_signed_imm_within(-32, 31)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 0 && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
                         self.create_compact_inc_from_current("c.li", 5, 0)
                     }
-                    else if self.is_imm_value_within(5, 0)? && self.is_r0_r1_same() {
+                    else if self.is_signed_imm_within(-32, 31)? && self.is_r0_r1_same() && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
                         self.create_compact_inc_from_current("c.addi", 5, 0)
                     }
-                    else if self.is_imm_value_within(9, 4)? && self.is_r0_r1_same() && regs.get_register_value(self.r0_name.as_ref()).ok()?==2 {
+                    else if self.is_signed_imm_within(-512, 496)? && self.imm_to_i64().ok()? % 16 == 0 && self.imm_to_i64().ok()? != 0 && self.is_r0_r1_same() && regs.get_register_value(self.r0_name.as_ref()).ok()?==2 {
                         self.create_compact_inc_from_current("c.addi16sp", 9, 4)
                     }
-                    else if self.is_imm_value_within(9, 2)? && regs.get_register_value(self.r1_name.as_ref()).ok()?==2 && regs.is_compact_reg(self.r0_name.as_ref()) {
+                    else if self.is_unsigned_imm_within(1020, 4)? && regs.get_register_value(self.r1_name.as_ref()).ok()?==2 && regs.is_compact_reg(self.r0_name.as_ref()) {
                         self.create_compact_inc_from_current("c.addi4spn", 9, 2)
                     }
                     else {
@@ -2409,7 +2433,7 @@ impl Instruction {
                     }
                 }
                 OpCode::Addiw => {
-                    if self.is_imm_value_within(5, 0)? && self.is_r0_r1_same() {
+                    if self.is_signed_imm_within(-32, 31)? && self.is_r0_r1_same() && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
                         self.create_compact_inc_from_current("c.addiw", 5, 0)
                     }
                     else {
@@ -2417,7 +2441,12 @@ impl Instruction {
                     }
                 }
                 OpCode::Lui => {
-                    if self.is_imm_value_within(17, 12)? {
+                    if self.is_signed_imm_within(-131072, 126976)?
+                        && self.imm_to_i64().ok()? % 4096 == 0
+                        && self.imm_to_i64().ok()? != 0
+                        && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0
+                        && regs.get_register_value(self.r0_name.as_ref()).ok()? != 2
+                    {
                         self.create_compact_inc_from_current("c.lui", 17, 12)
                     }
                     else {
@@ -2425,7 +2454,7 @@ impl Instruction {
                     }
                 }
                 OpCode::Slli => {
-                    if self.is_imm_value_within(5, 0)? && self.is_r0_r1_same() {
+                    if self.is_unsigned_imm_within(63, 1)? && self.imm_to_i64().ok()? != 0 && self.is_r0_r1_same() && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
                         self.create_compact_inc_from_current("c.slli", 5, 0)
                     }
                     else {
@@ -2433,7 +2462,7 @@ impl Instruction {
                     }
                 }
                 OpCode::Srli => {
-                    if self.is_imm_value_within(5, 0)? && self.is_r0_r1_same() {
+                    if self.is_unsigned_imm_within(63, 1)? && self.imm_to_i64().ok()? != 0 && self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) {
                         self.create_compact_inc_from_current("c.srli", 5, 0)
                     }
                     else {
@@ -2441,7 +2470,7 @@ impl Instruction {
                     }
                 }
                 OpCode::Andi => {
-                    if self.is_imm_value_within(5, 0)? && self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) {
+                    if self.is_signed_imm_within(-32, 31)? && self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) {
                         self.create_compact_inc_from_current("c.andi", 5, 0)
                     }
                     else {
@@ -2449,7 +2478,7 @@ impl Instruction {
                     }
                 }
                 OpCode::Srai => {
-                    if self.is_imm_value_within(5, 0)? && self.is_r0_r1_same() {
+                    if self.is_unsigned_imm_within(63, 1)? && self.imm_to_i64().ok()? != 0 && self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) {
                         self.create_compact_inc_from_current("c.srai", 5, 0)
                     }
                     else {
@@ -2457,16 +2486,29 @@ impl Instruction {
                     }
                 }
                 OpCode::Add => {
-                    if regs.get_register_value(self.r1_name.as_ref()).ok()? == 0 {
-                        self.create_compact_inc_from_current_2regs("c.add", 0, 0)
-                    }                    
+                    if self.is_r0_r1_same()
+                        && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0
+                        && regs.get_register_value(self.r2_name.as_ref()).ok()? != 0
+                    {
+                        let mut r = self.create_compact_inc_from_current("c.add", 0, 0)?;
+                        r.r1_name = self.r2_name.clone();
+                        Some(r)
+                    }
+                    else if self.is_r0_r1_same()
+                        && regs.get_register_value(self.r2_name.as_ref()).ok()? == 0
+                        && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0
+                    {
+                        self.create_compact_inc_from_current("c.mv", 0, 0)
+                    }
                     else {
                         None
                     }
                 }
                 OpCode::And => {
                     if self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) && regs.is_compact_reg(self.r2_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.and", 0, 0)
+                        let mut r = self.create_compact_inc_from_current("c.and", 0, 0)?;
+                        r.r1_name = self.r2_name.clone();
+                        Some(r)
                     }
                     else {
                         None
@@ -2474,7 +2516,9 @@ impl Instruction {
                 }
                 OpCode::Or => {
                     if self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) && regs.is_compact_reg(self.r2_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.or", 0, 0)
+                        let mut r = self.create_compact_inc_from_current("c.or", 0, 0)?;
+                        r.r1_name = self.r2_name.clone();
+                        Some(r)
                     }
                     else {
                         None
@@ -2482,7 +2526,9 @@ impl Instruction {
                 }
                 OpCode::Xor => {
                     if self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) && regs.is_compact_reg(self.r2_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.xor", 0, 0)
+                        let mut r = self.create_compact_inc_from_current("c.xor", 0, 0)?;
+                        r.r1_name = self.r2_name.clone();
+                        Some(r)
                     }
                     else {
                         None
@@ -2490,7 +2536,9 @@ impl Instruction {
                 }
                 OpCode::Sub => {
                     if self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) && regs.is_compact_reg(self.r2_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.sub", 0, 0)
+                        let mut r = self.create_compact_inc_from_current("c.sub", 0, 0)?;
+                        r.r1_name = self.r2_name.clone();
+                        Some(r)
                     }
                     else {
                         None
@@ -2498,7 +2546,9 @@ impl Instruction {
                 }
                 OpCode::Subw => {
                     if self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) && regs.is_compact_reg(self.r2_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.subw", 0, 0)
+                        let mut r = self.create_compact_inc_from_current("c.subw", 0, 0)?;
+                        r.r1_name = self.r2_name.clone();
+                        Some(r)
                     }
                     else {
                         None
@@ -2506,7 +2556,9 @@ impl Instruction {
                 }
                 OpCode::Addw => {
                     if self.is_r0_r1_same() && regs.is_compact_reg(self.r0_name.as_ref()) && regs.is_compact_reg(self.r2_name.as_ref()) {
-                        self.create_compact_inc_from_current_2regs("c.addw", 0, 0)
+                        let mut r = self.create_compact_inc_from_current("c.addw", 0, 0)?;
+                        r.r1_name = self.r2_name.clone();
+                        Some(r)
                     }
                     else {
                         None
@@ -2556,19 +2608,14 @@ impl Instruction {
         Some(r)
     }
 
-    fn is_imm_value_within(&self, a:usize, b:usize) -> Option<bool> {
-        let (high, low) = if a > b { (a, b) } else { (b, a) };
-        let v = self.imm_to_u32().ok()?;
+    fn is_signed_imm_within(&self, min:i64, max:i64) -> Option<bool> {
+        let value = self.imm_to_i64().ok()?;
+        Some(value >= min && value <= max)
+    }
 
-        // if v is 0, then it is true
-        if v == 0 {
-            return Some(true)
-        }
-        else {
-            let mask = ((1u32 << (high - low + 1)) - 1) << low;
-            let r = v & mask != 0 && (v & !mask) ==0;
-            Some(r)
-        }
+    fn is_unsigned_imm_within(&self, max:i64, alignment:i64) -> Option<bool> {
+        let value = self.imm_to_i64().ok()?;
+        Some(value >= 0 && value <= max && value % alignment == 0)
     }
 
     fn is_r0_r1_same(&self) -> bool {

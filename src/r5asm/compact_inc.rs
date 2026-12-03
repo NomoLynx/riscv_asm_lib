@@ -162,48 +162,69 @@ pub fn get_machine_code_from_compact_inc(inc:&Instruction, inc_offset:usize, reg
         }
         OpCode::Cjal |
         OpCode::Cj => {
-            let funct4 = format!("{:0>4b}", op_code.get_funct4().unwrap());
-            let imm_value_str = reverse_string(&format!("{:0>11b}", inc.imm_to_u32()?));
-            let imm11 = imm_value_str.chars().nth(11).unwrap();
-            let imm4 = imm_value_str.chars().nth(4).unwrap();
-            let imm_9_8 = format!("{}", imm_value_str[8..9].to_string());
-            let imm10 = imm_value_str.chars().nth(10).unwrap();
-            let imm6 = imm_value_str.chars().nth(6).unwrap();
-            let imm7 = imm_value_str.chars().nth(7).unwrap();
-            let imm_3_1 = format!("{}", imm_value_str[1..3].to_string());
-            let imm5 = imm_value_str.chars().nth(5).unwrap();
-            let shuffled_imm_value_str = format!("{imm11}{imm4}{imm_9_8}{imm10}{imm6}{imm7}{imm_3_1}{imm5}");
-            let machine_code_str = format!("{funct4}{shuffled_imm_value_str}{value_str}");
+            let funct3 = format!("{:0>3b}", op_code.get_funct3()
+                .ok_or_else(|| AsmError::NoFound((file!(), line!()).into(), format!("missing funct3 for compact opcode {op_code:?}")))?);
+            let imm = (inc.imm_to_i64()? as i32) & 0x0fff;
+            let bit = |position: u32| ((imm >> position) & 1).to_string();
+            let shuffled_imm_value_str = format!(
+                "{}{}{}{}{}{}{}{}{}{}{}",
+                bit(11),
+                bit(4),
+                bit(9),
+                bit(8),
+                bit(10),
+                bit(6),
+                bit(7),
+                bit(3),
+                bit(2),
+                bit(1),
+                bit(5),
+            );
+            let machine_code_str = format!("{funct3}{shuffled_imm_value_str}{value_str}");
             let r = MachineCode::from_string(&machine_code_str, inc_offset)?;
             Ok(r)
         }
         OpCode::Cjalr |
         OpCode::Cjr => {
-            let funct3 = format!("{:0>3b}", op_code.get_funct3().unwrap());
+            let funct4 = format!("{:0>4b}", op_code.get_funct4()
+                .ok_or_else(|| AsmError::NoFound((file!(), line!()).into(), format!("missing funct4 for compact opcode {op_code:?}")))?);
             let rd = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
-            let r1 = "00000"; 
-            let machine_code_str = format!("{funct3}{rd}{r1}{value_str}");
+            let r1 = "00000";
+            let machine_code_str = format!("{funct4}{rd}{r1}{value_str}");
             let r = MachineCode::from_string(&machine_code_str, inc_offset)?;
             Ok(r)
         }
         OpCode::Cbnez |
         OpCode::Cbeqz => {
             let funct3 = format!("{:0>3b}", op_code.get_funct3().unwrap());
-            let imm_value_str = reverse_string(&format!("{:0>10b}", inc.imm_to_u32()?));
+            let imm = if inc.imm_to_i64()? < 0 {
+                ((inc.imm_to_i64()? as i32) & 0xff) as u16
+            } else {
+                inc.imm_to_i64()? as u16
+            };
+            let bit = |position: u16| ((imm >> position) & 1).to_string();
             let rd = inc.get_compact_register_id_as_string(InstructionRegisterName::Rd, regs)?;
-            let imm3 = format!("{}{}{}", imm_value_str.chars().nth(8).unwrap(), imm_value_str.chars().nth(4).unwrap(), imm_value_str.chars().nth(3).unwrap());
-            let imm5 = format!("{}{}{}", imm_value_str[6..7].to_string(), imm_value_str[1..2].to_string(), imm_value_str.chars().nth(5).unwrap());
-            let machine_code_str = format!("{funct3}{imm3}{rd}{imm5}{value_str}");
+            let machine_code_str = format!(
+                "{funct3}{}{}{}{}{}{}{}",
+                bit(8),
+                bit(4),
+                bit(3),
+                rd,
+                format!("{}{}", bit(7), bit(6)),
+                format!("{}{}", bit(2), bit(1)),
+                bit(5),
+            ) + &value_str;
             let r = MachineCode::from_string(&machine_code_str, inc_offset)?;
             Ok(r)
         }
         OpCode::Cli => {
             let funct3 = format!("{:0>3b}", op_code.get_funct3().unwrap());
-            let imm_value_str = reverse_string(&format!("{:0>10b}", inc.imm_to_u32()?));
-            let rd = inc.get_compact_register_id_as_string(InstructionRegisterName::Rd, regs)?;
-            let imm = format!("{}", imm_value_str.chars().nth(5).unwrap());
-            let imm5 = format!("{}", imm_value_str[0..4].to_string());
-            let machine_code_str = format!("{funct3}{imm}{rd}{imm5}{value_str}");
+            let imm = inc.imm_to_i64()?;
+            let imm5 = (imm as u32) & 0x1f;
+            let imm_bit5 = ((imm5 >> 5) & 1) as u32;
+            let rd = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
+            let imm4_0 = format!("{:0>5b}", imm5);
+            let machine_code_str = format!("{funct3}{imm_bit5}{rd}{imm4_0}{value_str}");
             let r = MachineCode::from_string(&machine_code_str, inc_offset)?;
             Ok(r)
         }
