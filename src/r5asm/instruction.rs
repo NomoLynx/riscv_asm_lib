@@ -1,4 +1,5 @@
 use pest::{iterators::Pair, Parser};
+use rust_macro::Accessors;
 
 use super::asm_error::AsmError;
 use super::external_label::*;
@@ -87,9 +88,10 @@ pub struct InstructionSourceRanges {
 
 /// Represents a RISC-V assembly instruction, including its name, type, registers, 
 /// immediate values, and source code locations.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Accessors)]
 pub struct Instruction {
     /// instruction name, e.g., "add", "sub", "lw", etc.
+    #[getter(skip)]
     pub(super) name : String, 
 
     pub(super) inc_type : InstructionTypes,
@@ -98,8 +100,12 @@ pub struct Instruction {
     pub(super) r1_name : Option<String>,
     pub(super) r2_name : Option<String>, 
     pub(super) r3_name : Option<String>,
+
+    #[setter(skip)]
     pub(super) option : Option<String>, 
     imm : Option<Imm>,
+
+    #[setter(skip)]
     pub(super) rel_fun : Option<String>,
     pub(super) operations : EmitOperation,
     pub(super) label_virtual_address : u32,   // this field be store imm or offset, it consolidate the value for machine code based on inc type
@@ -110,6 +116,10 @@ pub struct Instruction {
 }
 
 impl Instruction {
+    /// Processes the fixed immediate value for certain RISC-V instructions.
+    /// Returns the corresponding immediate value as a string if applicable.
+    /// For example, "clz" returns "1536", "ctz" returns "1537", etc.
+    /// Returns None if the instruction does not have a fixed immediate value.
     fn process_fixed_i_imm_value(inc_name: &str) -> Option<String> {
         match inc_name.to_lowercase().as_str() {
             "clz" => Some("1536".to_string()),     // 0b011000000000
@@ -505,10 +515,6 @@ impl Instruction {
         } else {
             None
         }
-    }
-
-    pub fn get_source_ranges(&self) -> &InstructionSourceRanges {
-        &self.source_ranges
     }
 
     pub fn get_name_location(&self) -> Option<&SourceRange> {
@@ -1455,14 +1461,6 @@ impl Instruction {
         Ok(instructions)
     }
 
-    pub (crate) fn set_imm(&mut self, v: Option<Imm>) {
-        self.imm = v;
-    }
-
-    pub fn get_imm(&self) -> Option<&Imm> {
-        self.imm.as_ref()
-    }
-
     /// Get the extension type of the instruction.
     pub fn get_extension_type(&self) -> &BasicInstructionExtensions {
         &self.inc_extensions_and_type
@@ -1642,10 +1640,6 @@ impl Instruction {
             is_generate : true,
             external_symbol : String::new(),
         }
-    }
-
-    pub (crate) fn set_is_generate(&mut self, v:bool) {
-        self.is_generate = v
     }
 
     pub (crate) fn new_r0(inc_name:String, inc_type: InstructionTypes, extention_type:BasicInstructionExtensions, p:&Pair<Rule>) -> Self {
@@ -2863,10 +2857,6 @@ impl Instruction {
         else {
             false
         }
-    }
-
-    pub fn get_rel_fun(&self) -> Option<&String> {
-        self.rel_fun.as_ref()
     }
 
     /// Check if the instruction is a PC-relative high immediate instruction like `pcrel_hi`
