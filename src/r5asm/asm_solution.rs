@@ -53,7 +53,16 @@ impl FileAction {
     }
 
     pub fn matches(&self, file_relative: &str) -> bool {
-        self.file_name == file_relative
+        Self::normalize_relative_path(&self.file_name)
+            == Self::normalize_relative_path(file_relative)
+    }
+
+    fn normalize_relative_path(path: &str) -> String {
+        let normalized = path.replace('\\', "/");
+        normalized
+            .strip_prefix("./")
+            .unwrap_or(&normalized)
+            .to_string()
     }
 }
 
@@ -67,6 +76,7 @@ impl From<(String, CompileFileAction)> for FileAction {
 pub struct ASMSolution {
     container_path: Option<String>,
     main_file: FileObject, // FileObject is a struct that contains the file path and the file content
+    main_file_path: Option<String>,
     source_files: Vec<FileObject>,
     data_file: Option<FileObject>,
     folder_name: HashMap<String, Vec<FileObject>>,
@@ -124,6 +134,9 @@ impl ASMSolution {
     }
 
     pub fn get_main_file_name(&self) -> String {
+        if let Some(main_file_path) = &self.main_file_path {
+            return main_file_path.clone();
+        }
         if self.container_path.is_none() {
             format!(
                 "{}.{}",
@@ -255,6 +268,7 @@ impl ASMSolution {
     /// save to hard disk
     pub fn save_to_disk(&mut self, path: &str) {
         self.set_container_path(Some(path.to_string()));
+        self.set_main_file_path(None);
 
         // create folder
         std::fs::create_dir_all(path).unwrap();
@@ -320,7 +334,8 @@ impl ASMSolution {
         if candidate.is_absolute() {
             path_value
         } else {
-            base_folder.join(candidate).to_string_lossy().to_string()
+            let normalized = PathBuf::from(path_value.replace('\\', "/"));
+            base_folder.join(normalized).to_string_lossy().to_string()
         }
     }
 
@@ -379,6 +394,7 @@ impl ASMSolution {
             .to_string();
 
         let mut solution = ASMSolution::new(FileObject::new(&main_stem, "s", &main_content));
+        solution.set_main_file_path(Some(main_file_path.clone()));
 
         let ini_base_folder_str = ini_base_folder.to_string_lossy().to_string();
         solution.set_container_path(Some(ini_base_folder_str));
@@ -548,5 +564,39 @@ mod tests {
             solution.get_output_file_name_with_linker_config(&linker_config),
             "main.so"
         );
+    }
+
+    #[test]
+    fn file_action_matches_across_windows_and_unix_separators() {
+        let win_action = FileAction::new(
+            r"test_arraytree.data\test_arraytree.mermaid",
+            CompileFileAction::TreeArray,
+        );
+        assert!(win_action.matches("test_arraytree.data/test_arraytree.mermaid"));
+        assert!(win_action.matches("./test_arraytree.data/test_arraytree.mermaid"));
+        assert!(win_action.matches(r"test_arraytree.data\test_arraytree.mermaid"));
+
+        let unix_action = FileAction::new(
+            "test_arraytree.data/test_arraytree.mermaid",
+            CompileFileAction::TreeArray,
+        );
+        assert!(unix_action.matches(r"test_arraytree.data\test_arraytree.mermaid"));
+    }
+
+    #[test]
+    fn form_init_file_resolves_backslash_relative_paths() {
+        let dir = std::env::temp_dir().join(format!("r5asm_sub_ini_{}", std::process::id()));
+        let sub = dir.join("sub");
+        let _ = std::fs::create_dir_all(&sub);
+        let main_path = sub.join("entry.s");
+        let ini_path = dir.join("project.rvsln");
+
+        std::fs::write(&main_path, ".text\naddi x1, x0, 42\n").unwrap();
+        std::fs::write(&ini_path, "[asm]\nmain = sub\\entry.s\n[codegen]\nbuild_target = 8\n").unwrap();
+
+        let (solution, _config) = ASMSolution::form_init_file(ini_path.to_str().unwrap()).unwrap();
+        assert!(Path::new(&solution.get_main_file_name()).is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
