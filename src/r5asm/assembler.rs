@@ -524,12 +524,16 @@ use super::*;
 }
 
 pub fn build_asm_snippet(input:&str, parameters:&BuildSnippetParameters) -> Result<Vec<u8>, AsmError> {
+    build_asm_snippet_with_compact(input, parameters, unsafe { super::OPTIMIZE_TO_COMPACT_CODE })
+}
+
+pub (crate) fn build_asm_snippet_with_compact(input:&str, parameters:&BuildSnippetParameters, optimize_compact:bool) -> Result<Vec<u8>, AsmError> {
     debug_str("Build asm snippet...");
     debug_string(format!("Parameters: {:?}", parameters));
     let mut config = CodeGenConfiguration::default();
     match parse_asm(input, &mut config) {
         Ok(mut ast) => {
-            ast.second_round(&mut config)?;
+            ast.second_round_with_compact(&mut config, optimize_compact)?;
             ast.third_round()?;
 
             let pc = parameters.get_pc().unwrap_or(0);
@@ -551,7 +555,7 @@ pub fn build_asm_snippet(input:&str, parameters:&BuildSnippetParameters) -> Resu
             let mut code_bin = Vec::default();         
             for section in ast.get_txt_sections() {
                 for inc in section.get_instructions() {                
-                    let machine_codes = ast.get_machine_code_list(inc, &regs, &labels)?;
+                    let machine_codes = ast.get_machine_code_list_for_target(inc, &regs, &labels, *config.get_build_target())?;
                     let bin = machine_codes.iter().map(|x| x.to_vec()).flatten().collect::<Vec<_>>();
                     code_bin.extend(bin);
                 }

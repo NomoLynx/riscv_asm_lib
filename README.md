@@ -189,6 +189,42 @@ This assembler supports a practical, project-oriented subset of the RISC-V instr
 - **CSR / privileged** — CSR access instructions (`csrrw`, `csrrs`, `csrrc`, `csrrwi`, `csrrsi`, `csrrci`) and privileged/system forms like `wfi`, `ecall`, `ebreak`, `eret`, `sfence.vm`, and related trap/interrupt helpers
 - **Pseudo-instructions** — expanded during the second-round assembler pass
 
+### Compact optimization
+
+The existing `r5asm::OPTIMIZE_TO_COMPACT_CODE` flag is opt-in and remains
+disabled by default. Set it before starting assembly, not concurrently with
+other builds. The pass checks RV32/RV64 operand legality and preserves byte
+offsets; missing Zc targets and relocation/symbolic control transfers are not
+silently substituted.
+
+See the [coverage audit and human-review missing-entry list](doc/compact-optimization-audit.md)
+for the metadata contract, limitations and validation boundaries. The public
+`Instruction::convert_to_compact_for_target` and
+`AsmProgram::get_machine_code_list_for_target` helpers accept build target
+4 (RV32) or 8 (RV64); their original no-target helpers retain the RV64 default.
+
+`cargo test --lib --test compact_dynamic compact_ -- --test-threads=1`
+runs the focused host and fixed-PLT regressions. The
+`compact_native` example assembles the reviewed RV64 sources through this
+library into a new ELF without overwriting existing output:
+
+```powershell
+New-Item -ItemType Directory -Path .\target\compact-native -Force | Out-Null
+cargo run --example compact_native -- ..\test_code_data\test_r5asm\compact_native.s target\compact-native\compact-on.elf on
+```
+
+Execute the ELF separately in QEMU and require guest exit 42 or 142. The
+general fixture also supports `off`; `compact_native_offsets.s` is a separate
+optimized-only literal-displacement fixture, and the example refuses `off`
+for that input. Both assembly fixtures belong to the separate
+[test_code_data repository](https://github.com/NomoLynx/test_code_data/tree/main/test_r5asm);
+their byte-preserving move is in
+[NomoLynx/test_code_data#20](https://github.com/NomoLynx/test_code_data/pull/20).
+The command assumes sibling checkouts. Fixed numeric control-flow spans and
+assembler-generated PLT instruction widths are preserved during compaction.
+The current upstream ELF writer
+is ELF64-only, so RV32 encoding checks are not RV32 runtime acceptance.
+
 ### Floating-point data directives
 
 - `.float` and `.double` directives are supported for data emission.

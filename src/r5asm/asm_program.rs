@@ -225,7 +225,12 @@ impl AsmProgram {
 
     /// perform replace equal value, pseudo code to real inc, and replace label in jal
     pub (crate) fn second_round(&mut self, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
+        self.second_round_with_compact(config, config.get_optimize_to_compact_code())
+    }
+
+    pub (crate) fn second_round_with_compact(&mut self, config:&mut CodeGenConfiguration, optimize_compact:bool) -> Result<(), AsmError> {
         let equals = self.get_equals();
+        let regs = Register::new();
         for section in self.sections.iter_mut() {
             if section.get_section_type() == SectionType::Text {
                 let mut new_item_list = Vec::default();
@@ -281,6 +286,42 @@ impl AsmProgram {
             }
 
             section.update_item_offset()?;  //update the offset for section item and length for the whole section
+        }
+
+        if optimize_compact {
+            for section in self.sections.iter_mut().filter(|section| section.get_section_type() == SectionType::Text) {
+                let protected_spans = {
+                    let instructions = section.get_instructions();
+                    let mut spans = Vec::new();
+                    for item in &instructions {
+                        let inc = item.get_inc().unwrap();
+                        if !matches!(inc.inc_type, InstructionTypes::B | InstructionTypes::J) {
+                            continue;
+                        }
+                        if let Some(displacement) = inc.get_imm_value_from_imm_string().filter(|value| *value != 0) {
+                            if let Some(target) = item.get_offset().checked_add_signed(displacement as isize) {
+                                if instructions.iter().any(|candidate| candidate.get_offset() == target) {
+                                    spans.push((item.get_offset().min(target), item.get_offset().max(target)));
+                                }
+                            }
+                        }
+                    }
+                    spans
+                };
+                for item in section.get_all_items_mut() {
+                    let offset = item.get_offset();
+                    // Literal branches to existing instructions must keep their byte displacement.
+                    if protected_spans.iter().any(|&(start, end)| start <= offset && offset <= end) {
+                        continue;
+                    }
+                    if let Some(inc) = item.get_inc() {
+                        if let Some(compact) = inc.convert_to_compact_with_registers(*config.get_build_target(), &regs) {
+                            item.set_inc(compact);
+                        }
+                    }
+                }
+                section.update_item_offset()?;
+            }
         }
 
         //replace label in jal, this has to be after call because previous code (e.g. call) can modify existing instruction's offset
@@ -806,7 +847,7 @@ impl AsmProgram {
                                          .collect::<Vec<_>>();
         for section in &text_sections {
             for inc in section.get_instructions() {
-                let machine_codes = self.get_machine_code_list(inc, &regs, &labels)?;
+                let machine_codes = self.get_machine_code_list_for_target(inc, &regs, &labels, *config.get_build_target())?;
                 let machine_code_str = machine_codes.iter().map(|x| format!("{v:?}", v=x.get_code_data())).collect::<Vec<_>>();
                 let external_label_str = if inc.get_external_symbol().is_some() { inc.get_external_symbol().unwrap().to_string() } else { String::new() };
                 let line = format!("0x{:X}: {}\t\t# {} {} imm/offset = {}", 
@@ -981,6 +1022,21 @@ impl AsmProgram {
         }
     }
 
+    fn set_compact_elf_flag(&self, elf_file:&mut ElfFile) -> Result<(), AsmError> {
+        for item in self.get_text_section_items() {
+            if let Some(inc) = item.get_inc() {
+                if !inc.is_generate || inc.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
+                    continue;
+                }
+                if inc.get_op_code()?.is_compact_inc() {
+                    elf_file.header.set_e_flags(elf_file.header.get_e_flags() | 1);
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// generate non-dynamic elf file
     fn generate_non_dynamic_elf(&self, code_bin:TextSection, segment_headers:&SegmentHeaderList, config:&mut CodeGenConfiguration) -> Result<ElfFile, AsmError> {
         type ELFDataSection = super::elf_section::DataSection;
@@ -991,6 +1047,7 @@ impl AsmProgram {
 
         // conslidate all data into byte vec
         let mut elf_file = ElfFile::new();
+        self.set_compact_elf_flag(&mut elf_file)?;
         elf_file.set_entry_point(self.get_entry_address2()? as u64);
         let text_segment = & segment_headers[SectionType::Text];
         let data_segment = & segment_headers[SectionType::Data];
@@ -1036,6 +1093,7 @@ impl AsmProgram {
 
         // conslidate all data into byte vec
         let mut elf_file = ElfFile::new();
+        self.set_compact_elf_flag(&mut elf_file)?;
         let mut section_structure = ElfSectionStructure::default();
         let linker_config = config.get_linker_config();
 
@@ -1187,7 +1245,7 @@ impl AsmProgram {
             dynamic_structure.update_global_function_symbol(&symbol_name, offset as u64, size);
         }
 
-        let code_bin = self.get_code_bin()?;
+        let code_bin = self.get_code_bin(*config.get_build_target())?;
         self.generate_debug_asm_code(config)?;
 
         dynamic_structure.enrich_symbols(&segment_headers);
@@ -1202,7 +1260,7 @@ impl AsmProgram {
         self.update_label_virtual_address(None)?;
         self.refresh_label_tables();
 
-        let code_bin = self.get_code_bin()?;
+        let code_bin = self.get_code_bin(*config.get_build_target())?;
         self.generate_debug_asm_code(config)?;
 
         let elf_file = self.generate_non_dynamic_elf(code_bin, &segment_headers, config)?;
@@ -1229,14 +1287,14 @@ impl AsmProgram {
         }
     }
 
-    fn get_code_bin(&self) -> Result<TextSection, AsmError> {
+    fn get_code_bin(&self, build_target:u8) -> Result<TextSection, AsmError> {
         let mut code_bin = Vec::default();
         let regs = Register::new();
         let labels = self.get_labels()?;
 
         for section in self.get_txt_sections() {
             for inc in section.get_instructions() {                
-                let mut machine_codes = self.get_machine_code_list(inc, &regs, &labels)?;
+                let mut machine_codes = self.get_machine_code_list_for_target(inc, &regs, &labels, build_target)?;
                 code_bin.append(&mut machine_codes)
             }
         }
@@ -1318,6 +1376,10 @@ impl AsmProgram {
     }
 
     pub fn get_machine_code_list(&self, item:&SectionItem2, regs:&Register, labels:&LabelTable) -> Result<Vec<MachineCode>, AsmError> {
+        self.get_machine_code_list_for_target(item, regs, labels, 8)
+    }
+
+    pub fn get_machine_code_list_for_target(&self, item:&SectionItem2, regs:&Register, labels:&LabelTable, build_target:u8) -> Result<Vec<MachineCode>, AsmError> {
         let inc = item.get_inc().unwrap();
         let inc_offset = item.get_offset();
 
@@ -1522,7 +1584,7 @@ impl AsmProgram {
                 Ok(r)
             }
             InstructionTypes::COMPACT => {
-                let r = get_machine_code_from_compact_inc(inc, inc_offset, regs)?;
+                let r = get_machine_code_from_compact_inc(inc, inc_offset, regs, build_target)?;
                 Ok([r].to_vec())
             }
             InstructionTypes::UnKnown => {
