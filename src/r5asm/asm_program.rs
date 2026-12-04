@@ -1692,7 +1692,7 @@ impl AsmProgram {
             program.second_round(&mut config).expect("second round should pass");
             program.third_round().expect("third round should pass");
 
-            let codes: Vec<MachineCode> = program.get_code_bin()
+            let codes: Vec<MachineCode> = program.get_code_bin(*config.get_build_target())
                 .expect("branches should encode")
                 .into();
 
@@ -1793,7 +1793,7 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
             program.second_round(&mut config).expect("second round should pass");
             program.third_round().expect("third round should pass");
 
-            let codes: Vec<MachineCode> = program.get_code_bin()
+            let codes: Vec<MachineCode> = program.get_code_bin(*config.get_build_target())
                 .expect("machine code should encode")
                 .into();
             let mut code_offset = 0usize;
@@ -1837,7 +1837,7 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
             program.second_round(&mut config).expect("second round should pass");
             program.third_round().expect("third round should pass");
 
-            let codes: Vec<MachineCode> = program.get_code_bin()
+            let codes: Vec<MachineCode> = program.get_code_bin(*config.get_build_target())
                 .expect("control instructions should encode")
                 .into();
 
@@ -1857,7 +1857,7 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
             program.second_round(&mut config).expect("second round should pass");
             program.third_round().expect("third round should pass");
 
-            let codes: Vec<MachineCode> = program.get_code_bin()
+            let codes: Vec<MachineCode> = program.get_code_bin(*config.get_build_target())
                 .expect("li instructions should encode")
                 .into();
 
@@ -1877,7 +1877,7 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
             program.second_round(&mut config).expect("second round should pass");
             program.third_round().expect("third round should pass");
 
-            let codes: Vec<MachineCode> = program.get_code_bin()
+            let codes: Vec<MachineCode> = program.get_code_bin(*config.get_build_target())
                 .expect("addi should encode")
                 .into();
 
@@ -1897,7 +1897,7 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
                     .expect("legal conversion rounding mode should parse");
                 program.second_round(&mut config).expect("second round should pass");
                 program.third_round().expect("third round should pass");
-                let codes: Vec<MachineCode> = program.get_code_bin()
+                let codes: Vec<MachineCode> = program.get_code_bin(*config.get_build_target())
                     .expect("conversion should encode").into();
                 let bytes = codes.iter().flat_map(|code| code.to_vec()).collect::<Vec<_>>();
                 let expected = 0xc020_0053u32 | (30 << 15) | (bits << 12) | (31 << 7);
