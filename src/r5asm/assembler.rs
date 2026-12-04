@@ -132,22 +132,35 @@ pub fn get_additional_file_and_folder(file_path:&str) -> Option<(String, String)
     }
 }
 
-/// build asm solution which contains one or more source files plus optional data files
-pub fn build_asm_solution(asm_solution:&ASMSolution, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
-    let output_file_name = asm_solution.get_output_file_name_with_linker_config(config.get_linker_config());
+/// load an ASMSolution and CodeGenConfiguration from an ini/.rvsln manifest without building
+pub fn load_asm_solution_from_ini(ini_file_path: &str) -> Result<(ASMSolution, CodeGenConfiguration), AsmError> {
+    ASMSolution::form_init_file(ini_file_path)
+}
+
+/// build asm solution into an explicit output file path
+pub fn build_asm_solution_to_file(
+    asm_solution: &ASMSolution,
+    config: &mut CodeGenConfiguration,
+    output_file_name: &str,
+) -> Result<(), AsmError> {
     if asm_solution.has_multiple_source_files() {
         let input = asm_solution.get_combined_source();
         let mut ast = parse_asm(&input, config)?;
         ast.second_round(config)?;
         ast.third_round()?;
-        ast.link_to_bin(&output_file_name, config)?;
-    }
-    else {
-        build_asm(&asm_solution.get_main_file_name(), &output_file_name, config)?;
+        ast.link_to_bin(output_file_name, config)?;
+    } else {
+        build_asm(&asm_solution.get_main_file_name(), output_file_name, config)?;
     }
 
-    output_string(format!("built asm file: {}", &output_file_name));
+    output_string(format!("built asm file: {}", output_file_name));
     Ok(())
+}
+
+/// build asm solution which contains one or more source files plus optional data files
+pub fn build_asm_solution(asm_solution:&ASMSolution, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
+    let output_file_name = asm_solution.get_output_file_name_with_linker_config(config.get_linker_config());
+    build_asm_solution_to_file(asm_solution, config, &output_file_name)
 }
 
 /// Build an assembly file or solution based on the input file.
@@ -178,24 +191,14 @@ pub fn build_asm_solution_from_ini(ini_file_path:&str) -> Result<(), AsmError> {
     build_asm_solution(&solution, &mut config)
 }
 
-/// build asm from ini and optionally copy resulting elf to a requested output file name.
+/// build asm from ini and write resulting elf to a requested output file name (or manifest default if empty).
 pub fn build_asm_from_ini(ini_file_path:&str, output_file_name:&str) -> Result<(), AsmError> {
     let (solution, mut config) = ASMSolution::form_init_file(ini_file_path)?;
-    build_asm_solution(&solution, &mut config)?;
-
-    let generated_output = solution.get_output_file_name_with_linker_config(config.get_linker_config());
-    if !output_file_name.is_empty() && generated_output != output_file_name {
-        std::fs::copy(&generated_output, output_file_name).map_err(|e| {
-            AsmError::GeneralError(
-                (file!(), line!()).into(),
-                format!(
-                    "failed to copy generated output '{generated_output}' to '{output_file_name}': {e}"
-                ),
-            )
-        })?;
+    if output_file_name.is_empty() {
+        build_asm_solution(&solution, &mut config)
+    } else {
+        build_asm_solution_to_file(&solution, &mut config, output_file_name)
     }
-
-    Ok(())
 }
 
 /// build the asm file to get output file, file_path is the input file, output_file_name is the output file name
@@ -320,7 +323,12 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
             }
         }
 
-        super::write_to_file("temp.s", &input)?;
+        let temp_path = std::path::Path::new(output_file_name)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("temp.s");
+        super::write_to_file(&temp_path.to_string_lossy(), &input)?;
 
         part0
     }
@@ -481,6 +489,37 @@ use super::*;
             Err(other) => panic!("unexpected error type: {other:?}"),
             Ok(_) => panic!("expected semantic error for .word in .text"),
         }
+    }
+
+    #[test]
+    fn build_asm_solution_to_file_ignores_missing_manifest_output_folder() {
+        let dir = std::env::temp_dir().join(format!("r5asm_explicit_out_{}", std::process::id()));
+        let out_dir = dir.join("explicit_out");
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        let main_path = dir.join("main.s");
+        let ini_path = dir.join("test.rvsln");
+        let out_elf = out_dir.join("custom.elf");
+
+        std::fs::write(
+            &main_path,
+            ".text\n.globl _start\n_start:\naddi a0, zero, 42\naddi a7, zero, 93\necall\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &ini_path,
+            "[asm]\nmain = main.s\noutput_folder = ../../../../does_not_exist_dir\n[codegen]\nbuild_target = 8\n",
+        )
+        .unwrap();
+
+        let (solution, mut config) = load_asm_solution_from_ini(ini_path.to_str().unwrap()).unwrap();
+        build_asm_solution_to_file(&solution, &mut config, out_elf.to_str().unwrap())
+            .expect("explicit output build should succeed without manifest output_folder");
+
+        let bytes = std::fs::read(&out_elf).unwrap();
+        assert_eq!(&bytes[..4], b"\x7fELF");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

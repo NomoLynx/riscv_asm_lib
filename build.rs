@@ -134,7 +134,9 @@ fn main() {
     validate_opcode_defined();
 
     let asm_dir = Path::new("src/data");
-    println!("cargo:rerun-if-changed={}", asm_dir.display());
+    if asm_dir.exists() {
+        println!("cargo:rerun-if-changed={}", asm_dir.display());
+    }
 
     let macro_instruction_md = Path::new("src/r5asm/macro_instruction/macro_instruction.md");
     println!("cargo:rerun-if-changed={}", macro_instruction_md.display());

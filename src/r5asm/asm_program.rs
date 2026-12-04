@@ -1208,11 +1208,20 @@ impl AsmProgram {
         let elf_file = self.generate_non_dynamic_elf(code_bin, &segment_headers, config)?;
         // debug_string(format!("No external symbol found, generate a non-dynamic elf file\r\n"));
 
-        Ok(elf_file.to_bytes())
+        if *config.get_build_target() == 4 {
+            elf_file.to_bytes32().map_err(|error|
+                AsmError::GeneralError((file!(), line!()).into(), error))
+        } else {
+            Ok(elf_file.to_bytes())
+        }
     }
 
     /// this is the linker function and it generates the binary
     pub (crate) fn generate_binary(&mut self, config:&mut CodeGenConfiguration) -> Result<Vec<u8>, AsmError> {
+        if *config.get_build_target() == 4 && self.need_dynamic_structure() {
+            return Err(AsmError::GeneralError((file!(), line!()).into(),
+                "RV32 output currently supports static executables only".to_string()));
+        }
         if self.need_dynamic_structure() {
             self.generate_binary_with_dynamic_structure(config)
         } else {

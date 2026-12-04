@@ -266,6 +266,57 @@ impl ElfFile {
 
     /// serialize the ELFFile struct into a binary representation, 
     /// including the ELF header, program headers, and segment data
+    pub fn to_bytes32(&self) -> Result<Vec<u8>, String> {
+        if self.header.get_e_type() != 2 || !self.section_headers.is_empty() || !self.section.is_empty() {
+            return Err("ELF32 output supports static executables without section tables only".to_string());
+        }
+        let headers = self.layout_program_headers();
+        self.validate_layout(&headers)?;
+        let count = u16::try_from(headers.len()).map_err(|_| "Too many ELF32 segments")?;
+        let table_end = 52 + headers.len() * 32;
+        let narrow = |value: u64| u32::try_from(value).map_err(|_| format!("ELF32 field exceeds 32 bits: {value:#x}"));
+        let mut bytes = vec![0u8; 52];
+        bytes[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&243u16.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[24..28].copy_from_slice(&narrow(self.header.get_e_entry())?.to_le_bytes());
+        bytes[28..32].copy_from_slice(&52u32.to_le_bytes());
+        bytes[36..40].copy_from_slice(&(self.header.get_e_flags() & 1).to_le_bytes());
+        bytes[40..42].copy_from_slice(&52u16.to_le_bytes());
+        bytes[42..44].copy_from_slice(&32u16.to_le_bytes());
+        bytes[44..46].copy_from_slice(&count.to_le_bytes());
+        for header in &headers {
+            if !matches!(header.get_segment_type(), 1 | 4) {
+                return Err("ELF32 dynamic/interpreter segments are unsupported".to_string());
+            }
+            if header.get_virtual_address().checked_add(header.get_memory_size())
+                .filter(|end| *end <= 0x1_0000_0000).is_none() {
+                return Err("ELF32 segment address range exceeds 32 bits".to_string());
+            }
+            for value in [
+                header.get_segment_type() as u64, header.get_file_offset(),
+                header.get_virtual_address(), header.get_physical_address(),
+                header.get_file_size(), header.get_memory_size(),
+                header.get_segment_flags() as u64, header.get_alignment(),
+            ] {
+                bytes.extend_from_slice(&narrow(value)?.to_le_bytes());
+            }
+        }
+        for (header, entry) in headers.iter().zip(&self.segment_entries) {
+            if entry.data.len() as u64 != header.get_file_size() {
+                return Err("ELF32 segment bytes do not match its file size".to_string());
+            }
+            if entry.data.is_empty() { continue; }
+            let offset = usize::try_from(header.get_file_offset()).map_err(|_| "ELF32 offset overflow")?;
+            if offset < table_end { return Err("ELF32 segment overlaps its header table".to_string()); }
+            let end = offset.checked_add(entry.data.len()).ok_or("ELF32 segment size overflow")?;
+            if end > bytes.len() { bytes.resize(end, 0); }
+            bytes[offset..end].copy_from_slice(&entry.data);
+        }
+        Ok(bytes)
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let program_headers = self.layout_program_headers();
         if let Err(err) = self.validate_layout(&program_headers) {
