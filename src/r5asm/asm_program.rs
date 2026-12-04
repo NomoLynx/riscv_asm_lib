@@ -297,7 +297,16 @@ impl AsmProgram {
                             new_item_list.push(item);
                         }
                         else {
-                            new_item_list.extend(new_items);
+                            for mut new_item in new_items {
+                                if config.get_optimize_to_compact_code() {
+                                    if let Some(inc) = new_item.get_inc() {
+                                        if let Some(compact_inc) = inc.convert_to_compact() {
+                                            new_item.set_inc(compact_inc);
+                                        }
+                                    }
+                                }
+                                new_item_list.push(new_item);
+                            }
                         }
                     }
                     else {
@@ -305,6 +314,33 @@ impl AsmProgram {
                     }
                 }
 
+                section.set_all_items(new_item_list);
+            }
+
+            section.update_item_offset()?;
+        }
+
+        // Re-resolve label targets once more after all instruction sizes have stabilized.
+        for section in self.sections.iter_mut() {
+            if section.get_section_type() == SectionType::Text {
+                let labels = section.generate_label_and_offset();
+                let mut new_item_list = Vec::default();
+                let items = section.get_all_items_mut();
+                while !items.is_empty() {
+                    let item = items.remove(0);
+                    if item.is_inc() {
+                        let new_items = Self::get_offset_in_jal(&item, &labels)?;
+                        if new_items.is_empty() {
+                            new_item_list.push(item);
+                        }
+                        else {
+                            new_item_list.extend(new_items);
+                        }
+                    }
+                    else {
+                        new_item_list.push(item);
+                    }
+                }
                 section.set_all_items(new_item_list);
             }
 
@@ -1306,23 +1342,32 @@ impl AsmProgram {
                     (label_offset as i64 - item.get_offset() as i64) as u32
                 };
 
-                let imm_len = 13;
-                let mut imm_str: String = format!("{imm:0>imm_len$b}");
-                if imm_str.len() > imm_len {
-                    imm_str = Self::substring(imm_str.as_str(), imm_str.len()-imm_len, imm_len);
-                }
-
-                let imm11 = Self::substring(imm_str.as_str(), 1, 1);
-                let imm4_1 = Self::substring(imm_str.as_str(), imm_str.len() - 5, 4); //imm_str length set to 13, that's why need to -5 not -4
                 let funct3 = if let Some(n) = inc.get_option_value_str() { n } 
                                      else { op_code.get_funct3_str()? };
-                let imm10_5 = Self::substring(imm_str.as_str(), 2, 6);
-                let imm12 = Self::substring(imm_str.as_str(), 0, 1);
-                let machine_code_str = format!("{imm12}{imm10_5}{rs2}{rs1}{funct3}{imm4_1}{imm11}{op_code_str}");
-                if machine_code_str.len() > 32 {
-                    return Err(AsmError::ConversionFailed((file!(), line!()).into(), format!("machine code {machine_code_str} is too long to convert in B inc type")));
-                }
-                let machine_code = MachineCode::from_string(&machine_code_str, inc_offset)?;
+                let imm13 = (imm as i32) & 0x1fff;
+                let imm12 = ((imm13 >> 12) & 1) as u32;
+                let imm11 = ((imm13 >> 11) & 1) as u32;
+                let imm10_5 = ((imm13 >> 5) & 0x3f) as u32;
+                let imm4_1 = ((imm13 >> 1) & 0xf) as u32;
+                let rs1_value = u32::from_str_radix(&rs1, 2)
+                    .map_err(|_| AsmError::ConversionFailed((file!(), line!()).into(), "cannot decode branch rs1".into()))?;
+                let rs2_value = u32::from_str_radix(&rs2, 2)
+                    .map_err(|_| AsmError::ConversionFailed((file!(), line!()).into(), "cannot decode branch rs2".into()))?;
+                let funct3_value = u32::from_str_radix(&funct3, 2)
+                    .map_err(|_| AsmError::ConversionFailed((file!(), line!()).into(), "cannot decode branch funct3".into()))?;
+                let opcode_value = u32::from_str_radix(&op_code_str, 2)
+                    .map_err(|_| AsmError::ConversionFailed((file!(), line!()).into(), "cannot decode branch opcode".into()))?;
+                let machine_code = MachineCode::new(
+                    (imm12 << 31)
+                        | (imm10_5 << 25)
+                        | (rs2_value << 20)
+                        | (rs1_value << 15)
+                        | (funct3_value << 12)
+                        | (imm4_1 << 8)
+                        | (imm11 << 7)
+                        | opcode_value,
+                    inc_offset,
+                );
                 Ok([machine_code].to_vec())
             }
             InstructionTypes::I => {
@@ -1581,6 +1626,7 @@ impl AsmProgram {
                 .into();
 
             assert_eq!(codes[0].to_vec(), vec![0x19, 0xc0]);
+            assert_eq!(codes[1].to_vec(), vec![0x7d, 0xfc]);
         }
 
         #[test]
@@ -1622,6 +1668,94 @@ impl AsmProgram {
         }
 
         #[test]
+        fn compact_bne_label_offset_reaches_fail() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(true);
+            let input = ".text\n_start:\n\
+ori x7, x0, 0\nli x8, 0\nbeq x8, x0, 6\n\
+ori x7, x0, 1\nbne x7, x0, _fail\n\
+li x8, 1\nbne x0, x8, 6\n\
+ori x7, x0, 2\nbne x7, x0, _fail\n\
+jal x0, 6\nori x7, x0, 4\nbne x7, x0, _fail\n\
+li x8, 3\naddi x8, x8, -1\nbne x8, x0, -2\nbne x8, x0, _fail\n\
+li a0, 42\nli a7, 93\necall\njal x0, 0\n\
+_fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+            program.third_round().expect("third round should pass");
+
+            let labels = program.get_labels().expect("labels should exist");
+            let fail = labels.get("_fail").expect("_fail label should exist");
+            assert_eq!(fail.get_offset(), 0x40);
+
+            let label_bne = program
+                .get_code_sections()
+                .into_iter()
+                .flat_map(|section| section.get_all_items().iter())
+                .filter_map(|item| item.get_inc().map(|inc| (item.get_offset(), inc)))
+                .find(|(offset, inc)| *offset == 0x2e && inc.get_instruction_name() == "c.bnez")
+                .expect("label-backed c.bnez should exist");
+            assert_eq!(
+                label_bne.1.get_imm().and_then(|imm| imm.get_value()).as_deref(),
+                Some("18")
+            );
+        }
+
+        #[test]
+        fn all_fail_branches_resolve_to_fail_label() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(true);
+            let input = ".text\n_start:\n\
+ori x7, x0, 0\nli x8, 0\nbeq x8, x0, 6\n\
+ori x7, x0, 1\nbne x7, x0, _fail\n\
+li x8, 1\nbne x0, x8, 6\n\
+ori x7, x0, 2\nbne x7, x0, _fail\n\
+jal x0, 6\nori x7, x0, 4\nbne x7, x0, _fail\n\
+li x8, 3\naddi x8, x8, -1\nbne x8, x0, -2\nbne x8, x0, _fail\n\
+li a0, 42\nli a7, 93\necall\njal x0, 0\n\
+_fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+            program.third_round().expect("third round should pass");
+
+            let codes: Vec<MachineCode> = program.get_code_bin()
+                .expect("machine code should encode")
+                .into();
+            let mut code_offset = 0usize;
+            for code in &codes {
+                if code_offset == 0xc {
+                    assert_eq!(code.to_vec(), 0x02039a63u32.to_le_bytes());
+                    break;
+                }
+                code_offset += code.to_vec().len();
+            }
+
+            let mut x7_offsets = Vec::new();
+            for section in program.get_code_sections() {
+                for item in section.get_all_items() {
+                    if let Some(inc) = item.get_inc() {
+                        let name = inc.get_instruction_name();
+                        if name == "bne" || name == "c.bnez" {
+                            let imm = inc.get_imm().and_then(|imm| imm.get_value());
+                            if let Some(imm) = imm {
+                                if let Ok(relative) = imm.parse::<i64>() {
+                                    if inc.get_r0().map(String::as_str) == Some("x7") {
+                                        x7_offsets.push(relative);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(x7_offsets, vec![52, 38, 28]);
+        }
+
+        #[test]
         fn compact_control_instructions_encode_machine_code() {
             let mut config = CodeGenConfiguration::default();
             config.set_optimize_to_compact_code(true);
@@ -1638,6 +1772,7 @@ impl AsmProgram {
 
             assert!(!codes.is_empty());
             assert!(codes.iter().all(|code| code.to_vec().len() == 2));
+            assert_eq!(codes[0].to_vec(), vec![0x19, 0xa0]);
         }
 
         #[test]
@@ -1658,6 +1793,25 @@ impl AsmProgram {
             assert_eq!(codes.len(), 2);
             assert_eq!(codes[0].to_vec(), vec![0x01, 0x44]);
             assert_eq!(codes[1].to_vec(), vec![0x05, 0x44]);
+        }
+
+        #[test]
+        fn compact_addi_encodes_negative_immediate_and_full_register() {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(true);
+            let input = ".text\n_start:\naddi x8, x8, -1\n";
+
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("program should parse");
+            program.second_round(&mut config).expect("second round should pass");
+            program.third_round().expect("third round should pass");
+
+            let codes: Vec<MachineCode> = program.get_code_bin()
+                .expect("addi should encode")
+                .into();
+
+            assert_eq!(codes.len(), 1);
+            assert_eq!(codes[0].to_vec(), vec![0x7d, 0x14]);
         }
 
         #[test]

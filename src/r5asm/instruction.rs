@@ -2250,6 +2250,43 @@ impl Instruction {
         self.label_virtual_address
     }
 
+    fn is_r1_x0(&self) -> bool {
+        let regs = Register::new();
+        regs.get_register_value(self.r1_name.as_ref()).ok() == Some(0)
+    }
+
+    fn is_r0_x0(&self) -> bool {
+        let regs = Register::new();
+        regs.get_register_value(self.r0_name.as_ref()).ok() == Some(0)
+    }
+
+    fn is_r0_x1(&self) -> bool {
+        let regs = Register::new();
+        regs.get_register_value(self.r0_name.as_ref()).ok() == Some(1)
+    }
+
+    fn is_r1_compact(&self) -> bool {
+        let regs = Register::new();
+        regs.is_compact_reg(self.r1_name.as_ref())
+    }
+
+    fn is_r0_compact(&self) -> bool {
+        let regs = Register::new();
+        regs.is_compact_reg(self.r0_name.as_ref())
+    }
+
+    fn get_non_x0_register_name(&self) -> Option<&str> {
+        if !self.is_r0_x0() {
+            self.r0_name.as_ref()
+                .map(|x| x.as_str())
+        } else if !self.is_r1_x0() {
+            self.r1_name.as_ref()
+                .map(|x| x.as_str())
+        } else {
+            None
+        }
+    }
+
     pub fn convert_to_compact(&self) -> Option<Instruction> {
         let regs = Register::new();
         let op_code = self.get_op_code().ok()?;
@@ -2364,18 +2401,26 @@ impl Instruction {
                     }
                 }
                 OpCode::Jal => {
-                    if self.is_signed_imm_within(-2048, 2046)? && (self.imm_to_i64().ok()? % 2 == 0) && regs.get_register_value(self.r0_name.as_ref()).ok()? == 0 {
-                        self.create_compact_inc_from_current_only_imm("c.j", 1, 11)
-                    }
-                    else if self.is_signed_imm_within(-2048, 2046)? && (self.imm_to_i64().ok()? % 2 == 0) && regs.get_register_value(self.r0_name.as_ref()).ok()? == 1 {
-                        self.create_compact_inc_from_current_only_imm("c.jal", 1, 11)
+                    if self.imm_to_i64().ok()? != 0
+                        && self.is_signed_imm_within(-2048, 2046)?
+                        && (self.imm_to_i64().ok()? % 2 == 0)
+                    {
+                        if self.is_r0_x0() {
+                            self.create_compact_inc_with_full_imm("c.j")
+                        }
+                        else if self.is_r0_x1() {
+                            self.create_compact_inc_with_full_imm("c.jal")
+                        }
+                        else {
+                            None
+                        }
                     }
                     else {
                         None
                     }
                 }
                 OpCode::Jalr => {
-                    if self.imm_to_i64().ok()? == 0 && regs.get_register_value(self.r0_name.as_ref()).ok()? == 0 && regs.get_register_value(self.r1_name.as_ref()).ok()? != 0 {
+                    if self.imm_to_i64().ok()? == 0 && self.is_r0_x0() && regs.get_register_value(self.r1_name.as_ref()).ok()? != 0 {
                         let c = BasicInstructionExtensions::CompactInstructions; 
                         let (inc, ty) = Self::get_inc_and_inc_type("c.jr").ok()?;
                         let mut r = Instruction::new(inc, ty, c);
@@ -2383,7 +2428,7 @@ impl Instruction {
                         r.set_imm(Some(format!("{}", 0).into()));
                         Some(r)
                     }
-                    else if self.imm_to_i64().ok()? == 0 && regs.get_register_value(self.r0_name.as_ref()).ok()? == 1 && regs.get_register_value(self.r1_name.as_ref()).ok()? != 0 {
+                    else if self.imm_to_i64().ok()? == 0 && self.is_r0_x1() && regs.get_register_value(self.r1_name.as_ref()).ok()? != 0 {
                         let c = BasicInstructionExtensions::CompactInstructions; 
                         let (inc, ty) = Self::get_inc_and_inc_type("c.jalr").ok()?;
                         let mut r = Instruction::new(inc, ty, c);
@@ -2395,28 +2440,39 @@ impl Instruction {
                         None
                     }
                 }
-                OpCode::Beq => {
-                    if self.is_signed_imm_within(-256, 254)? && self.imm_to_i64().ok()? % 2 == 0 && regs.get_register_value(self.r1_name.as_ref()).ok()? == 0 && regs.is_compact_reg(self.r0_name.as_ref()) {
-                        let mut r = self.create_compact_inc_from_current("c.beqz", 0, 0)?;
-                        r.set_imm(Some(format!("{}", self.imm_to_i64().ok()?).into()));
-                        Some(r)
-                    }
-                    else {
-                        None
-                    }
-                }
+                OpCode::Beq |
                 OpCode::Bne => {
-                    if self.is_signed_imm_within(-256, 254)? && self.imm_to_i64().ok()? % 2 == 0 && regs.get_register_value(self.r1_name.as_ref()).ok()? == 0 && regs.is_compact_reg(self.r0_name.as_ref()) {
-                        let mut r = self.create_compact_inc_from_current("c.bnez", 0, 0)?;
-                        r.set_imm(Some(format!("{}", self.imm_to_i64().ok()?).into()));
-                        Some(r)
+                    if (self.is_r1_x0() && self.is_r0_compact()) ||
+                       (self.is_r0_x0() && self.is_r1_compact()) {
+                        let imm = self.get_imm().and_then(|imm| imm.get_value());
+                        if let Some(imm) = imm {
+                            if get_i64_from_str(&imm).is_ok() {
+                                if !self.is_signed_imm_within(-256, 254)? || self.imm_to_i64().ok()? % 2 != 0 {
+                                    return None;
+                                }
+                            }
+                            let c = BasicInstructionExtensions::CompactInstructions;
+                            let (inc, ty) = if op_code == OpCode::Beq {
+                                Self::get_inc_and_inc_type("c.beqz").ok()?
+                            } else {
+                                assert!(op_code == OpCode::Bne);
+                                Self::get_inc_and_inc_type("c.bnez").ok()?
+                            };
+                            let mut r = Instruction::new(inc, ty, c);
+                            r.r0_name = self.get_non_x0_register_name()
+                                            .map(|x| x.to_string());
+                            r.set_imm(Some(imm.into()));
+                            Some(r)
+                        } else {
+                            None
+                        }
                     }
                     else {
                         None
                     }
                 }
                 OpCode::Addi => {
-                    if self.is_signed_imm_within(-32, 31)? && regs.get_register_value(self.r1_name.as_ref()).ok()? == 0 && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
+                    if self.is_signed_imm_within(-32, 31)? && self.is_r1_x0() && regs.is_compact_reg(self.r0_name.as_ref()) {
                         self.create_compact_inc_from_current("c.li", 5, 0)
                     }
                     else if self.is_signed_imm_within(-32, 31)? && self.is_r0_r1_same() && regs.get_register_value(self.r0_name.as_ref()).ok()? != 0 {
@@ -2580,6 +2636,14 @@ impl Instruction {
         let mut r = Instruction::new(inc, ty, c);
         r.set_imm( if a==b { None } 
                 else { Some(format!("{}", self.get_imm_value_within(a, b)?).into()) } );
+        Some(r)
+    }
+
+    fn create_compact_inc_with_full_imm(&self, inc_name:&str) -> Option<Instruction> {
+        let c = BasicInstructionExtensions::CompactInstructions;
+        let (inc, ty) = Self::get_inc_and_inc_type(inc_name).ok()?;
+        let mut r = Instruction::new(inc, ty, c);
+        r.set_imm(Some(format!("{}", self.imm_to_i64().ok()?).into()));
         Some(r)
     }
 

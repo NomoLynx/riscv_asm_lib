@@ -197,11 +197,7 @@ pub fn get_machine_code_from_compact_inc(inc:&Instruction, inc_offset:usize, reg
         OpCode::Cbnez |
         OpCode::Cbeqz => {
             let funct3 = format!("{:0>3b}", op_code.get_funct3().unwrap());
-            let imm = if inc.imm_to_i64()? < 0 {
-                ((inc.imm_to_i64()? as i32) & 0xff) as u16
-            } else {
-                inc.imm_to_i64()? as u16
-            };
+            let imm = (inc.imm_to_i64()? as i32) & 0x1ff;
             let bit = |position: u16| ((imm >> position) & 1).to_string();
             let rd = inc.get_compact_register_id_as_string(InstructionRegisterName::Rd, regs)?;
             let machine_code_str = format!(
@@ -241,11 +237,12 @@ pub fn get_machine_code_from_compact_inc(inc:&Instruction, inc_offset:usize, reg
         OpCode::Caddiw |
         OpCode::Caddi => {
             let funct3 = format!("{:0>3b}", op_code.get_funct3().unwrap());
-            let imm_value_str = reverse_string(&format!("{:0>10b}", inc.imm_to_u32()?));
-            let rd = inc.get_compact_register_id_as_string(InstructionRegisterName::Rd, regs)?;
-            let imm = format!("{}", imm_value_str.chars().nth(5).unwrap());
-            let imm5 = format!("{}", imm_value_str[0..4].to_string());
-            let machine_code_str = format!("{funct3}{imm}{rd}{imm5}{value_str}");
+            let imm = inc.imm_to_i64()? as i32;
+            let imm_bits = (imm as u32) & 0x3f;
+            let imm5 = ((imm_bits >> 5) & 1) as u32;
+            let rd = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
+            let imm4_0 = format!("{:0>5b}", imm_bits & 0x1f);
+            let machine_code_str = format!("{funct3}{imm5}{rd}{imm4_0}{value_str}");
             let r = MachineCode::from_string(&machine_code_str, inc_offset)?;
             Ok(r)
         }
