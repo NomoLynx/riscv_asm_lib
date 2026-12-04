@@ -225,7 +225,8 @@ impl AsmProgram {
 
     /// perform replace equal value, pseudo code to real inc, and replace label in jal
     pub (crate) fn second_round(&mut self, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
-        self.second_round_with_compact(config, config.get_optimize_to_compact_code())
+        let optimize_compact = config.get_optimize_to_compact_code() || unsafe { super::OPTIMIZE_TO_COMPACT_CODE };
+        self.second_round_with_compact(config, optimize_compact)
     }
 
     pub (crate) fn second_round_with_compact(&mut self, config:&mut CodeGenConfiguration, optimize_compact:bool) -> Result<(), AsmError> {
@@ -247,9 +248,9 @@ impl AsmProgram {
                         new_item_list.extend(new_items);
                     }
                     else {
-                        if config.get_optimize_to_compact_code() {
+                        if optimize_compact && config.get_optimize_to_compact_code() {
                             if let Some(inc) = item.get_inc() {
-                                if let Some(new_inc) = inc.convert_to_compact() {
+                                if let Some(new_inc) = inc.convert_to_compact_with_registers(*config.get_build_target(), &regs) {
                                     item.set_inc(new_inc);
                                 }
                             }
@@ -326,6 +327,7 @@ impl AsmProgram {
 
         //replace label in jal, this has to be after call because previous code (e.g. call) can modify existing instruction's offset
         for section in self.sections.iter_mut() {
+            let mut resolved_label_branches: Vec<(usize, String)> = Vec::new();
             if section.get_section_type() == SectionType::Text {
                 let labels = section.generate_label_and_offset();
                 let mut new_item_list = Vec::default();
@@ -333,46 +335,27 @@ impl AsmProgram {
                 while !items.is_empty() {
                     let item = items.remove(0);
                     if item.is_inc() {
+                        let label_name = item
+                            .get_inc()
+                            .and_then(|inc| inc.get_imm())
+                            .and_then(|imm| imm.get_value());
                         let new_items = Self::get_offset_in_jal(&item, &labels)?;
                         if new_items.is_empty() {
                             new_item_list.push(item);
                         }
-                        else {
-                            for mut new_item in new_items {
-                                if config.get_optimize_to_compact_code() {
-                                    if let Some(inc) = new_item.get_inc() {
-                                        if let Some(compact_inc) = inc.convert_to_compact() {
-                                            new_item.set_inc(compact_inc);
-                                        }
+                        else if new_items.len() == 1 {
+                            let mut new_item = new_items.into_iter().next().unwrap();
+                            if optimize_compact {
+                                if let Some(inc) = new_item.get_inc() {
+                                    if let Some(compact_inc) = inc.convert_to_compact_with_registers(*config.get_build_target(), &regs) {
+                                        new_item.set_inc(compact_inc);
                                     }
                                 }
-                                new_item_list.push(new_item);
                             }
-                        }
-                    }
-                    else {
-                        new_item_list.push(item);
-                    }
-                }
-
-                section.set_all_items(new_item_list);
-            }
-
-            section.update_item_offset()?;
-        }
-
-        // Re-resolve label targets once more after all instruction sizes have stabilized.
-        for section in self.sections.iter_mut() {
-            if section.get_section_type() == SectionType::Text {
-                let labels = section.generate_label_and_offset();
-                let mut new_item_list = Vec::default();
-                let items = section.get_all_items_mut();
-                while !items.is_empty() {
-                    let item = items.remove(0);
-                    if item.is_inc() {
-                        let new_items = Self::get_offset_in_jal(&item, &labels)?;
-                        if new_items.is_empty() {
-                            new_item_list.push(item);
+                            if let Some(lbl) = label_name {
+                                resolved_label_branches.push((new_item_list.len(), lbl));
+                            }
+                            new_item_list.push(new_item);
                         }
                         else {
                             new_item_list.extend(new_items);
@@ -382,10 +365,26 @@ impl AsmProgram {
                         new_item_list.push(item);
                     }
                 }
+
                 section.set_all_items(new_item_list);
             }
 
             section.update_item_offset()?;
+
+            if !resolved_label_branches.is_empty() {
+                let stabilized_labels = section.generate_label_and_offset();
+                let all_items = section.get_all_items_mut();
+                for (idx, lbl) in resolved_label_branches {
+                    let current_offset = all_items[idx].get_offset();
+                    if let Some(target_offset) = stabilized_labels.get_single_label_offset(&lbl, Some(current_offset)) {
+                        let offset = target_offset as i64 - current_offset as i64;
+                        if let Some(inc) = all_items[idx].get_inc_mut() {
+                            inc.set_imm_value(&offset.to_string());
+                            inc.set_virtual_address((current_offset as i64 + offset) as u32);
+                        }
+                    }
+                }
+            }
         }
 
         let labeled_items = self.get_labeled_directive_size()?;
@@ -1759,18 +1758,18 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
 
             let labels = program.get_labels().expect("labels should exist");
             let fail = labels.get("_fail").expect("_fail label should exist");
-            assert_eq!(fail.get_offset(), 0x40);
+            assert_eq!(fail.get_offset(), 0x3c);
 
             let label_bne = program
                 .get_code_sections()
                 .into_iter()
                 .flat_map(|section| section.get_all_items().iter())
                 .filter_map(|item| item.get_inc().map(|inc| (item.get_offset(), inc)))
-                .find(|(offset, inc)| *offset == 0x2e && inc.get_instruction_name() == "c.bnez")
+                .find(|(offset, inc)| *offset == 0x2c && inc.get_instruction_name() == "c.bnez")
                 .expect("label-backed c.bnez should exist");
             assert_eq!(
                 label_bne.1.get_imm().and_then(|imm| imm.get_value()).as_deref(),
-                Some("18")
+                Some("16")
             );
         }
 
@@ -1799,7 +1798,7 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
             let mut code_offset = 0usize;
             for code in &codes {
                 if code_offset == 0xc {
-                    assert_eq!(code.to_vec(), 0x02039a63u32.to_le_bytes());
+                    assert_eq!(code.to_vec(), 0x02039863u32.to_le_bytes());
                     break;
                 }
                 code_offset += code.to_vec().len();
@@ -1823,7 +1822,7 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
                     }
                 }
             }
-            assert_eq!(x7_offsets, vec![52, 38, 28]);
+            assert_eq!(x7_offsets, vec![48, 36, 26]);
         }
 
         #[test]
