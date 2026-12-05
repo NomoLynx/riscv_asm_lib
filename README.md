@@ -6,10 +6,15 @@ This crate is designed around a practical, project-focused assembler workflow: p
 
 This project uses a diagram-to-code workflow and depends on [rust_macro_internal](https://github.com/NomoLynx/rust_macro_internal) during the build. If you want to inspect the project diagrams, install a Markdown/Mermaid previewer in your editor (for example VS Code).
 
+Current crate version: **0.9.0**
+
 ## Latest status
 
 The current codebase includes the following updates and fixes:
 
+- **2026-12-05**: Reworked compact label resolution so branch and jump targets remain correct after instruction widths change; fixed fixed-width PLT behavior and cached instruction-register metadata lookups for faster repeated queries.
+- **2026-12-03**: Merged the compact/C-extension implementation and added branch-label re-resolution plus ELF fixed-layout regressions.
+- **2026-11-28**: Completed full-corpus compact-validation coverage for 168 assembly build groups, including RV64 native QEMU checks and fixed PLT-layout comparisons.
 - **2026-10-25**: README and API docs refreshed to reflect the shipping feature set: multi-file builds, `INI` and Markdown-driven data integration, Mermaid state-machine generation, bit-manip support, and shared-library output.
 - **2026-10-07**: Added Mermaid-driven state-machine code generation from a `stateDiagram-v2` input.
 - **2026-10-03**: Added INI-driven multi-source project builds via `ASMSolution`, with relative path resolution from the INI folder and compatibility with the original single-file assembler APIs.
@@ -243,6 +248,11 @@ Parses text with the default configuration and performs the follow-on second/thi
 ### `parse_asm(input, config)`
 
 Parses assembly text with a caller-supplied `CodeGenConfiguration`, which controls pseudo-op expansion, binary generation, linker parameters, and macro behavior.
+
+### `build_asm_snippet(input, parameters)`
+
+Builds a `.text`-only instruction snippet and returns its machine-code bytes. `BuildSnippetParameters`
+can supply a starting PC and label/value parameters for embedding into generated code.
 
 ### `CodeGenConfiguration`
 
