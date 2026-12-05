@@ -1,5 +1,6 @@
 use rust_macro_internal::csv_struct;
 use parser_lib::csv::*;
+use std::sync::LazyLock;
 
 use crate::r5asm::instruction::Instruction;
 use core_utils::indexed_store::IndexedStore;
@@ -39,8 +40,7 @@ impl InstructionRegisterMeta {
     pub fn get_inc_extension(inc:&Instruction) -> Vec<String> {
         let inc_name = inc.get_name();
 
-        let db = Self::to_indexed_typed_vec();
-        let inc_record = db.get_by_key(&inc_name.to_lowercase());
+        let inc_record = INSTRUCTION_REGISTER_INDEXED_DB.get_by_key(&inc_name.to_lowercase());
         if let Some(record) = inc_record {
             let extension = record.get_extension();
             
@@ -53,6 +53,9 @@ impl InstructionRegisterMeta {
         }
     }
 }
+
+static INSTRUCTION_REGISTER_INDEXED_DB: LazyLock<IndexedStore<InstructionRegisterMeta, String, fn(&InstructionRegisterMeta) -> String>> =
+    LazyLock::new(InstructionRegisterMeta::to_indexed_typed_vec);
 
 #[cfg(test)]
 mod tests {
