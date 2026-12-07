@@ -265,8 +265,7 @@ fn merge_csv_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, c
         
         let mut data : CSVData = (get_file_name_without_extension(file).unwrap(), csv_file).into();
         let project_folder = get_file_containing_folder(file_path);
-        let file_relative = relative_to_str_option(project_folder.as_ref().map(|x| x.as_str()), &file);
-        if let Some(action) = config.find_file_action(file_relative) {
+        if let Some(action) = config.find_file_action(project_folder.as_deref(), &file) {
             assert!(action.get_action().len() == 1);
 
             if let Some(compile_action) = action.get_action()
@@ -331,8 +330,7 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
         let files = get_files_in_folder(&folder, ASM_MERMAID_FILE_EXTENSION);
         let project_folder = get_file_containing_folder(file_path);
         for file in files {
-            let file_relative = relative_to_str_option(project_folder.as_ref().map(|x| x.as_str()), &file);
-            if let Some(file_action) = config.find_file_action(file_relative) {
+            if let Some(file_action) = config.find_file_action(project_folder.as_deref(), &file) {
                 let actions = file_action.get_action().as_slice();
                 match actions {
                     [CompileFileAction::TreeArray] => {

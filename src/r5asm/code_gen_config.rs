@@ -1,3 +1,4 @@
+use core_utils::filesystem::relative_to_str_option;
 use crate::r5asm::asm_solution::FileAction;
 
 use super::elf_section::NoteSection;
@@ -38,14 +39,15 @@ impl CodeGenConfiguration {
         self.set_replace_pseudo_code(true);
     }
 
-    pub fn find_file_action(&self, file_relative: Option<String>) -> Option<&FileAction> {
+    pub fn find_file_action(&self, project_folder: Option<&str>, file: &str) -> Option<&FileAction> {
+        let file_relative = relative_to_str_option(project_folder, file);
         if let Some(file_relative) = file_relative {
             for action in &self.file_actions {
                 if action.matches(&file_relative) {
                     return Some(action);
                 }
             }
-        }
+        }        
         
         None
     }
