@@ -3,7 +3,7 @@ use std::{
     fmt::{Display, Formatter}, path::{Path, PathBuf}, str::FromStr,
 };
 
-use crate::r5asm::{asm_error::AsmError, code_gen_config::CodeGenConfiguration};
+use crate::r5asm::{asm_error::AsmError, code_gen_config::CodeGenConfiguration, foreign_data::csv_data::CVSDataType};
 pub use core_utils::file_object::FileObject;
 use core_utils::string::*;
 use core_utils::{filesystem::get_file_name_without_extension, number::get_u64_from_str};
@@ -16,6 +16,16 @@ use super::linker_config::LinkerConfig;
 pub enum CompileFileAction {
     None,
     TreeArray,
+    AsData(CVSDataType)
+}
+
+impl CompileFileAction {
+    pub fn get_csv_data_type(&self) -> Option<&CVSDataType> {
+        match self {
+            CompileFileAction::AsData(data_type) => Some(data_type),
+            _ => None,
+        }
+    }
 }
 
 impl FromStr for CompileFileAction {
@@ -25,6 +35,10 @@ impl FromStr for CompileFileAction {
         match normalize_enum_lookup_key(s).to_lowercase().as_ref() {
             "none" => Ok(CompileFileAction::None),
             "treearray" => Ok(CompileFileAction::TreeArray),
+            "asi16" => Ok(CompileFileAction::AsData(CVSDataType::Int16)),
+            "asi32" => Ok(CompileFileAction::AsData(CVSDataType::Int32)),
+            "asf32" => Ok(CompileFileAction::AsData(CVSDataType::Float32)),
+            "asf64" => Ok(CompileFileAction::AsData(CVSDataType::Float64)),
             _ => Err(()),
         }
     }
