@@ -1,5 +1,4 @@
 use core_utils::filesystem::*;
-use parser_lib::csv::CSVFile;
 use parser_lib::csv::parse_csv_file;
 use parser_lib::mermaid_flow::parse_flowchart_from_path;
 use parser_lib::mermaid_state::parse_state_graph;
