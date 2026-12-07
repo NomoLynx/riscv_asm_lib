@@ -1,4 +1,6 @@
 use core_utils::filesystem::*;
+use parser_lib::csv::CSVFile;
+use parser_lib::csv::parse_csv_file;
 use parser_lib::mermaid_flow::parse_flowchart_from_path;
 use parser_lib::mermaid_state::parse_state_graph;
 use pest::Parser;
@@ -8,6 +10,7 @@ use parser_lib::markdown_lang::*;
 use pest::error::Error;
 use pest::error::LineColLocation;
 use crate::r5asm::asm_solution::CompileFileAction;
+use crate::r5asm::foreign_data::csv_data::CSVData;
 use crate::r5asm::foreign_data::flowchart_data::FlowchartAsm;
 use crate::r5asm::foreign_data::*;
 use crate::r5asm::state_machine_code::from_state1_to_asm;
@@ -81,6 +84,7 @@ const ASM_MERMAID_FILE_EXTENSION:&str = ".mermaid";
 const ASM_MARKDOWN_FILE_EXTENSION:&str = ".md";
 const ASM_MARKDOWN_FILE_EXTENSION2:&str = ".mkd";
 const ASM_JSON_FILE_EXTENSION:&str = ".json";
+const ASM_CSV_FILE_EXTENSION:&str = ".csv";
 
 pub (crate) fn read_data_md(file_path:&str, recalcuate_file_name:bool) -> Result<String, ParsingError> {
     let data_file = if recalcuate_file_name { get_related_data_file(file_path).ok_or(ParsingError::NoFound((file!().to_string(), line!()).into(), "data file not found".to_string()))? }
@@ -201,6 +205,86 @@ pub fn build_asm_from_ini(ini_file_path:&str, output_file_name:&str) -> Result<(
     }
 }
 
+/// Merge all JSON files in the additional folder for the given file path into the input string and part0 AsmProgram.
+/// Updates the input string and part0 with the parsed data from each JSON file.
+/// Returns an AsmError if any JSON file cannot be parsed.
+fn merge_json_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
+    let folder = get_additional_file_and_folder(file_path).unwrap().0;
+    let files = get_files_in_folder(&folder, ASM_JSON_FILE_EXTENSION);
+    for file in files {
+        let data = json_file_to_asm_data_code(&file)
+            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("json file to asm code wrong")))?;
+        input.push_str(& format!("{input}\r\n\r\n{data}"));
+        let mut part1 = parse_asm(&data, config)?;
+        part0.merge(&mut part1);
+    }
+
+    Ok(())
+}
+
+/// Merge all INI files in the additional folder for the given file path into the input string and part0 AsmProgram.
+/// Updates the input string and part0 with the parsed data from each INI file.
+/// Returns an AsmError if any INI file cannot be parsed.
+fn merge_ini_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
+    let folder = get_additional_file_and_folder(file_path).unwrap().0;
+    let files = get_files_in_folder(&folder, ASM_INI_FILE_EXTENSION);
+    for file in files {
+        let data = ini_file_to_asm_data_code(&file)
+            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("ini file to asm code wrong")))?;
+        input.push_str(& format!("{input}\r\n\r\n{data}"));
+        let mut part1 = parse_asm(&data, config)?;
+        part0.merge(&mut part1);
+    }
+
+    Ok(())
+}
+
+/// Merge all Markdown files in the additional folder for the given file path into the input string and part0 AsmProgram.
+/// Updates the input string and part0 with the parsed data from each Markdown file.
+/// Returns an AsmError if any Markdown file cannot be read or parsed.
+fn merge_markdown_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
+    let folder = get_additional_file_and_folder(file_path).unwrap().0;
+    let files = get_files_in_folder(&folder, ASM_MARKDOWN_FILE_EXTENSION);
+    for file in files.iter() {
+        let data = read_data_md(file, false)
+                .map_err(|x| AsmError::GeneralError((file!(), line!()).into(), format!("cannot read data md file {file}: {x:?}")))?;
+        input.push_str(& format!("{input}\r\n\r\n{data}"));
+        let mut part1 = parse_asm(&data, config)?;
+        part0.merge(&mut part1);
+    }
+
+    Ok(())
+}
+
+fn merge_csv_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
+    let folder = get_additional_file_and_folder(file_path).unwrap().0;
+    let files = get_files_in_folder(&folder, ASM_CSV_FILE_EXTENSION);
+    for file in files.iter() {
+        let csv_file = parse_csv_file(file)
+                .map_err(|x| AsmError::GeneralError((file!(), line!()).into(), format!("cannot parse csv file {file}: {x:?}")))?;
+        
+        let mut data : CSVData = (get_file_name_without_extension(file).unwrap(), csv_file).into();
+        let project_folder = get_file_containing_folder(file_path);
+        if let Some(action) = config.find_file_action(project_folder.as_deref(), &file) {
+            assert!(action.get_action().len() == 1);
+
+            if let Some(compile_action) = action.get_action()
+                                                            .get(0)
+                                                            .and_then(|x| x.get_csv_data_type()) {
+                data.set_data_type(compile_action.clone());
+        
+                let code = data.to_asm()
+                            .map_err(|s| AsmError::GeneralError((file!(), line!()).into(), s) )?;
+                input.push_str(& format!("{input}\r\n\r\n{code}"));
+                let mut part1 = parse_asm(&code, config)?;
+                part0.merge(&mut part1);
+            }            
+        }
+    }
+
+    Ok(())
+}
+
 /// build the asm file to get output file, file_path is the input file, output_file_name is the output file name
 /// for general build, please use [`build_asm_solution`] instead, which will handle data file and data folder automatically
 pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
@@ -229,37 +313,16 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
         }
 
         //merge markdown files in the data folder (date template will be handle later)
-        let folder = get_additional_file_and_folder(file_path).unwrap().0;
-        let files = get_files_in_folder(&folder, ASM_MARKDOWN_FILE_EXTENSION);
-        for file in files.iter() {
-            let data = read_data_md(file, false)
-                    .map_err(|x| AsmError::GeneralError((file!(), line!()).into(), format!("cannot read data md file {file}: {x:?}")))?;
-            input = format!("{input}\r\n\r\n{data}");
-            let mut part1 = parse_asm(&data, config)?;
-            part0.merge(&mut part1);
-        }
+        merge_markdown_files(file_path, &mut input, &mut part0, config)?;
 
         // merge json files in the data folder
-        let folder = get_additional_file_and_folder(file_path).unwrap().0;
-        let files = get_files_in_folder(&folder, ASM_JSON_FILE_EXTENSION);
-        for file in files {
-            let data = json_file_to_asm_data_code(&file)
-                .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("json file to asm code wrong")))?;
-            input = format!("{input}\r\n\r\n{data}");
-            let mut part1 = parse_asm(&data, config)?;
-            part0.merge(&mut part1);
-        }
+        merge_json_files(file_path, &mut input, &mut part0, config)?;
 
         //merge ini files in the data folder
-        let folder = get_additional_file_and_folder(file_path).unwrap().0;
-        let files = get_files_in_folder(&folder, ASM_INI_FILE_EXTENSION);
-        for file in files {
-            let data = ini_file_to_asm_data_code(&file)
-                .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("ini file to asm code wrong")))?;
-            input = format!("{input}\r\n\r\n{data}");
-            let mut part1 = parse_asm(&data, config)?;
-            part0.merge(&mut part1);
-        }
+        merge_ini_files(file_path, &mut input, &mut part0, config)?;
+
+        // merge csv files in the data folder
+        merge_csv_files(file_path, &mut input, &mut part0, config)?;
 
         // merge mermaid (1)state diagram and (2) diagram packet files 
         // as type template in the data folder
@@ -267,8 +330,7 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
         let files = get_files_in_folder(&folder, ASM_MERMAID_FILE_EXTENSION);
         let project_folder = get_file_containing_folder(file_path);
         for file in files {
-            let file_relative = relative_to_str_option(project_folder.as_ref().map(|x| x.as_str()), &file);
-            if let Some(file_action) = config.find_file_action(file_relative) {
+            if let Some(file_action) = config.find_file_action(project_folder.as_deref(), &file) {
                 let actions = file_action.get_action().as_slice();
                 match actions {
                     [CompileFileAction::TreeArray] => {
