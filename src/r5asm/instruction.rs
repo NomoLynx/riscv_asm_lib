@@ -117,11 +117,48 @@ pub struct Instruction {
 
 impl Instruction {
     /// Processes the fixed immediate value for certain RISC-V instructions.
+    fn parse_fence_iorw(s: &str) -> Result<u32, AsmError> {
+        let mut mask = 0u32;
+        let mut prev_bit = 16u32;
+        for ch in s.chars() {
+            let bit = match ch.to_ascii_lowercase() {
+                'i' => 8,
+                'o' => 4,
+                'r' => 2,
+                'w' => 1,
+                _ => {
+                    return Err(AsmError::GeneralError(
+                        (file!(), line!()).into(),
+                        format!("invalid fence ordering specifier '{s}'"),
+                    ));
+                }
+            };
+            if bit >= prev_bit {
+                return Err(AsmError::GeneralError(
+                    (file!(), line!()).into(),
+                    format!("fence ordering specifier '{s}' must be a canonical non-repeating subset of iorw"),
+                ));
+            }
+            mask |= bit;
+            prev_bit = bit;
+        }
+        if mask == 0 {
+            return Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                "fence ordering specifier cannot be empty".to_string(),
+            ));
+        }
+        Ok(mask)
+    }
+
     /// Returns the corresponding immediate value as a string if applicable.
     /// For example, "clz" returns "1536", "ctz" returns "1537", etc.
     /// Returns None if the instruction does not have a fixed immediate value.
     fn process_fixed_i_imm_value(inc_name: &str) -> Option<String> {
         match inc_name.to_lowercase().as_str() {
+            "fence" => Some("255".to_string()),    // 0x0ff: fm=0, pred=iorw, succ=iorw
+            "fence.tso" => Some("2099".to_string()), // 0x833: fm=0b1000, pred=rw, succ=rw
+            "fence.i" => Some("0".to_string()),    // 0x000
             "clz" => Some("1536".to_string()),     // 0b011000000000
             "ctz" => Some("1537".to_string()),     // 0b011000000001
             "cpop" => Some("1538".to_string()),    // 0b011000000010
@@ -580,6 +617,28 @@ impl Instruction {
         let mut instructions = match inner_rule {
             Rule::basic_instructions => {
                 let rules = extension_inc.into_inner().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
+                if extention_type == BasicInstructionExtensions::RvPrivilegedInstructions {
+                    match rules.as_slice() {
+                        [_, (Rule::registers, p), (Rule::csr, p1), (Rule::var_name, p2)] |
+                        [_, (Rule::registers, p), (Rule::csr, p1), (Rule::integer, p2)] |
+                        [_, (Rule::registers, p), (Rule::integer, p1), (Rule::var_name, p2)] |
+                        [_, (Rule::registers, p), (Rule::integer, p1), (Rule::integer, p2)] =>
+                            Ok([Self::new_r0_r1_imm(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
+                        [_, (Rule::registers, p), (Rule::csr, p1), (Rule::registers, p2)] |
+                        [_, (Rule::registers, p), (Rule::integer, p1), (Rule::registers, p2)] =>
+                            Ok([Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
+                        [_, (Rule::registers, p)] =>
+                            Ok([Self::new_r0(inc_name, inc_type, extention_type, p)].to_vec()),
+                        [_] => {
+                            let mut r = Self::new(inc_name, inc_type, extention_type);
+                            if let Some(imm) = Self::process_fixed_i_imm_value(&r.name) {
+                                r.set_imm(Some(imm.into()));
+                            }
+                            Ok([r].to_vec())
+                        }
+                        _ => Err(AsmError::MissingCase((file!(), line!()).into(), Rule::rv_privileged_instructions)),
+                    }
+                } else {
                 match rules.as_slice() {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::vtypei, p2)] => {
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
@@ -651,8 +710,19 @@ impl Instruction {
                     [_, (Rule::integer, p)] | [_, (Rule::var_name, p)]
                         if inc_type == InstructionTypes::COMPACT =>
                         Ok([Self::new_imm(inc_name, inc_type, extention_type, p)].to_vec()),
-                    [_] => 
-                        Ok([Self::new(inc_name, inc_type, extention_type)].to_vec()),
+                    [_, (Rule::fence_iorw, pred), (Rule::fence_iorw, succ)] => {
+                        let imm = (Self::parse_fence_iorw(pred.as_str())? << 4) | Self::parse_fence_iorw(succ.as_str())?;
+                        let mut r = Self::new(inc_name, inc_type, extention_type);
+                        r.set_imm(Some(imm.to_string().into()));
+                        Ok([r].to_vec())
+                    }
+                    [_] => {
+                        let mut r = Self::new(inc_name, inc_type, extention_type);
+                        if let Some(imm) = Self::process_fixed_i_imm_value(&r.name) {
+                            r.set_imm(Some(imm.into()));
+                        }
+                        Ok([r].to_vec())
+                    }
                     [_, (Rule::registers, p), (Rule::option, option)] => 
                         Ok([Self::new_r0_option(inc_name, inc_type, extention_type, p, option)].to_vec()),
                     [_, (Rule::registers, p)] => 
@@ -662,7 +732,8 @@ impl Instruction {
                     _ => {
                         Err(AsmError::MissingCase((file!(), line!()).into(), Rule::base_integer_instructions))
                     }
-                }                
+                }
+                }
             }
             Rule::rvc_instructions => {
                 let rules = extension_inc.into_inner().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
@@ -818,9 +889,12 @@ impl Instruction {
                 let rules = extension_inc.into_inner().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
                 match rules.as_slice() {
                     [_, (Rule::registers, p), (Rule::csr, p1), (Rule::var_name, p2)] |
-                    [_, (Rule::registers, p), (Rule::csr, p1), (Rule::integer, p2)] => 
+                    [_, (Rule::registers, p), (Rule::csr, p1), (Rule::integer, p2)] |
+                    [_, (Rule::registers, p), (Rule::integer, p1), (Rule::var_name, p2)] |
+                    [_, (Rule::registers, p), (Rule::integer, p1), (Rule::integer, p2)] => 
                         Ok([Self::new_r0_r1_imm(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
-                    [_, (Rule::registers, p), (Rule::csr, p1), (Rule::registers, p2)] => 
+                    [_, (Rule::registers, p), (Rule::csr, p1), (Rule::registers, p2)] |
+                    [_, (Rule::registers, p), (Rule::integer, p1), (Rule::registers, p2)] => 
                         Ok([Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
                     _ => Err(AsmError::MissingCase((file!(), line!()).into(), Rule::rv_privileged_instructions)),
                 }
@@ -938,6 +1012,14 @@ impl Instruction {
                                     r.r2_name = Some(p1.as_str().to_string());
                                     Ok([r].to_vec())
                                 }
+                                "fsrm" => {
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrw")?;
+                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                                    r.r0_name = Some(p.as_str().to_string());
+                                    r.r1_name = Some("frm".to_string());
+                                    r.r2_name = Some(p1.as_str().to_string());
+                                    Ok([r].to_vec())
+                                }
                                 "fssr" | 
                                 "fscsr" => {
                                     let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrw")?;
@@ -1048,6 +1130,30 @@ impl Instruction {
                                     r.r1_name = Some("x0".to_string());
                                     Ok([r].to_vec())
                                 }
+                                "csrr" => {
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrs")?;
+                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                                    r.r0_name = Some(p.as_str().to_string());
+                                    r.r1_name = Some(p1.as_str().to_string());
+                                    r.r2_name = Some("x0".to_string());
+                                    Ok([r].to_vec())
+                                }
+                                "fsrmi" => {
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrwi")?;
+                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                                    r.r0_name = Some(p.as_str().to_string());
+                                    r.r1_name = Some("frm".to_string());
+                                    r.set_imm_from_pair(p1);
+                                    Ok([r].to_vec())
+                                }
+                                "fsflagsi" => {
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrwi")?;
+                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                                    r.r0_name = Some(p.as_str().to_string());
+                                    r.r1_name = Some("fflags".to_string());
+                                    r.set_imm_from_pair(p1);
+                                    Ok([r].to_vec())
+                                }
                                 _ => {
                                     Self::get_pseudo_replacement(inc_name_low_case, [p, p1], config)
                                 }
@@ -1120,6 +1226,22 @@ impl Instruction {
                                     r.r2_name = Some("x0".to_string());
                                     Ok([r].to_vec())
                                 }
+                                "frrm" => {
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrs")?;
+                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                                    r.r0_name = Some(p.as_str().to_string());
+                                    r.r1_name = Some("frm".to_string());
+                                    r.r2_name = Some("x0".to_string());
+                                    Ok([r].to_vec())
+                                }
+                                "fsrm" => {
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrw")?;
+                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                                    r.r0_name = Some("x0".to_string());
+                                    r.r1_name = Some("frm".to_string());
+                                    r.r2_name = Some(p.as_str().to_string());
+                                    Ok([r].to_vec())
+                                }
                                 "frsr" |
                                 "frcsr" => {
                                     let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrs")?;
@@ -1131,7 +1253,7 @@ impl Instruction {
                                 }
                                 "fssr" |
                                 "fscsr" => {
-                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrs")?;
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrw")?;
                                     let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
                                     r.r0_name = Some("x0".to_string());
                                     r.r1_name = Some("fcsr".to_string());
@@ -1243,6 +1365,22 @@ impl Instruction {
                                     let (inc_name, inc_type) = Self::get_inc_and_inc_type("jal")?;
                                     let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
                                     r.r0_name = Some("x1".to_string());
+                                    r.set_imm_from_pair(p);
+                                    Ok([r].to_vec())
+                                }
+                                "fsrmi" => {
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrwi")?;
+                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                                    r.r0_name = Some("x0".to_string());
+                                    r.r1_name = Some("frm".to_string());
+                                    r.set_imm_from_pair(p);
+                                    Ok([r].to_vec())
+                                }
+                                "fsflagsi" => {
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrwi")?;
+                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                                    r.r0_name = Some("x0".to_string());
+                                    r.r1_name = Some("fflags".to_string());
                                     r.set_imm_from_pair(p);
                                     Ok([r].to_vec())
                                 }
@@ -1361,29 +1499,59 @@ impl Instruction {
                         }
                     }
                     [_, (Rule::csr, p), (Rule::var_name, p1)] |
-                    [_, (Rule::csr, p), (Rule::integer, p1)] => {
+                    [_, (Rule::csr, p), (Rule::integer, p1)] |
+                    [_, (Rule::integer, p), (Rule::var_name, p1)] |
+                    [_, (Rule::integer, p), (Rule::integer, p1)] => {
                         if replace_pseudo {
-                            match inc_name_low_case {
-                                "csrwi" => {
-                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("csrrwi")?;
-                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                                    r.r0_name = Some("x0".to_string());
-                                    r.r1_name = Some(p.as_str().to_string());
-                                    r.set_imm_from_pair(p1);
-                                    Ok([r].to_vec())
-                                }
+                            let base_op = match inc_name_low_case {
+                                "csrwi" => "csrrwi",
+                                "csrsi" => "csrrsi",
+                                "csrci" => "csrrci",
                                 _ => {
-                                    todo!("cannot process pseudo inc: {inc_name}, please consider to add processing logic in csr +int/identifier")
+                                    return Err(AsmError::NoFound(
+                                        (file!(), line!()).into(),
+                                        format!("cannot convert pseudo inc '{inc_name}' to base CSR immediate instruction"),
+                                    ));
                                 }
-                            }
+                            };
+                            let (inc_name, inc_type) = Self::get_inc_and_inc_type(base_op)?;
+                            let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                            r.r0_name = Some("x0".to_string());
+                            r.r1_name = Some(p.as_str().to_string());
+                            r.set_imm_from_pair(p1);
+                            Ok([r].to_vec())
                         }
                         else {
                             let r = Self::new_r0_r1(inc_name, InstructionTypes::UnKnown, BasicInstructionExtensions::Unknown, p, p1);
                             Ok([r].to_vec())
                         }
                     }
-                    [_, (Rule::csr, _p), (Rule::registers, _p1)] => 
-                        todo!("cannot process pseudo inc: {inc_name}, please consider to add processing logic in csr + reg"),
+                    [_, (Rule::csr, p), (Rule::registers, p1)] |
+                    [_, (Rule::integer, p), (Rule::registers, p1)] => {
+                        if replace_pseudo {
+                            let base_op = match inc_name_low_case {
+                                "csrw" => "csrrw",
+                                "csrs" => "csrrs",
+                                "csrc" => "csrrc",
+                                _ => {
+                                    return Err(AsmError::NoFound(
+                                        (file!(), line!()).into(),
+                                        format!("cannot convert pseudo inc '{inc_name}' to base CSR register instruction"),
+                                    ));
+                                }
+                            };
+                            let (inc_name, inc_type) = Self::get_inc_and_inc_type(base_op)?;
+                            let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::RvPrivilegedInstructions);
+                            r.r0_name = Some("x0".to_string());
+                            r.r1_name = Some(p.as_str().to_string());
+                            r.r2_name = Some(p1.as_str().to_string());
+                            Ok([r].to_vec())
+                        }
+                        else {
+                            let r = Self::new_r0_r1(inc_name, InstructionTypes::UnKnown, BasicInstructionExtensions::Unknown, p, p1);
+                            Ok([r].to_vec())
+                        }
+                    }
                     [_] => {
                         if replace_pseudo {
                             match inc_name_low_case {
@@ -1401,6 +1569,12 @@ impl Instruction {
                                     r.r0_name = Some("x0".to_string());
                                     r.r1_name = Some("x0".to_string());
                                     r.set_imm(Some("0".into()));
+                                    Ok([r].to_vec())
+                                }
+                                "pause" => {
+                                    let (inc_name, inc_type) = Self::get_inc_and_inc_type("fence")?;
+                                    let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
+                                    r.set_imm(Some("16".into()));
                                     Ok([r].to_vec())
                                 }
                                 _ => {

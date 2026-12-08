@@ -162,6 +162,7 @@ base_integer_instructions = {
     #inc_name = base_integer_instructions_branch_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm |   //branches
     #inc_name = base_integer_instructions_jalr ~  rd ~ "," ~ ((rs1 ~ "," ~ imm) | (imm ~ "(" ~ rs1 ~ ")") | rs1 )  | 
     #inc_name = base_integer_instructions_jal ~ rd ~ ("," ~ rs1)? ~ "," ~ imm |               //jump
+    #inc_name = base_integer_instructions_fence_inc ~ fence_iorw ~ "," ~ fence_iorw |
     #inc_name = base_integer_instructions_syc_incs |                             //synch
     #inc_name = base_integer_instructions_system_call_incs |                              //system call
     #inc_name = base_integer_instructions_counters_incs ~ rd  //counters   
@@ -181,7 +182,16 @@ base_integer_instructions_compare_incs = { (^"sltu" | ^"slt") }
 base_integer_instructions_branch_incs = { (^"beq" | ^"bne" | ^"bltu" | ^"blt" | ^"bgeu" | ^"bge" ) }
 base_integer_instructions_jalr = { ^"jalr" }
 base_integer_instructions_jal = { ^"jal" }
-base_integer_instructions_syc_incs = { ^"fence.i" | ^"fence"  }
+base_integer_instructions_fence_inc = @{ ^"fence" ~ !("." | ASCII_ALPHANUMERIC | "_") }
+base_integer_instructions_syc_incs = @{ (^"fence.tso" | ^"fence.i" | ^"fence") ~ !("." | ASCII_ALPHANUMERIC | "_") }
+fence_iorw = @{
+    (
+        ^"i" ~ (^"o")? ~ (^"r")? ~ (^"w")? |
+        ^"o" ~ (^"r")? ~ (^"w")? |
+        ^"r" ~ (^"w")? |
+        ^"w"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
 base_integer_instructions_system_call_incs = { ^"scall" | ^"sbreak" }
 base_integer_instructions_counters_incs = { (^"rdcycleh" | ^"rdcycle" | ^"rdtimeh" | ^"rdtime" | ^"rdinstreth" | ^"rdinstret") }
 
@@ -306,8 +316,8 @@ rv_k_crypto_unary_incs = {
 rv_k_crypto_rnum_incs = { ^"aes64ks1i" }
 
 rv_privileged_instructions = {
-    #inc_name = rv_privileged_csr_access_imm_incs ~ rd ~ "," ~ csr ~ "," ~ imm | 
-    #inc_name = rv_privileged_csr_access_incs ~ rd ~ "," ~ csr ~ "," ~ rs1 |             //csr access
+    #inc_name = rv_privileged_csr_access_imm_incs ~ rd ~ "," ~ (csr | integer) ~ "," ~ imm | 
+    #inc_name = rv_privileged_csr_access_incs ~ rd ~ "," ~ (csr | integer) ~ "," ~ rs1 |             //csr access
     #inc_name = rv_privileged_csr_trap_interrupt_level_incs |                            //change level, trap, and interrupt
     #inc_name = rv_privileged_csr_fence ~ rs1                                                          //MMU supervisor fence
 }
@@ -465,10 +475,10 @@ basic_pseudoinstructions = {
     #inc_name = pseudoinstructions_fence |
     #inc_name = pseudoinstructions_pause | 
     #inc_name = pseudoinstructions_csr_incs ~ rd |    //csr related psudo instructions start here
-    #inc_name = pseudoinstructions_csrr ~ rd ~ "," ~ csr |
-    #inc_name = pseudoinstructions_csr_imm_incs ~ csr ~ "," ~ imm |
+    #inc_name = pseudoinstructions_csrr ~ rd ~ "," ~ (csr | integer) |
+    #inc_name = pseudoinstructions_csr_imm_incs ~ (csr | integer) ~ "," ~ imm |
     #inc_name = pseudoinstructions_csr_rd_incs ~ (rd ~ ",")?  ~ imm |
-    #inc_name = pseudoinstructions_csr_rs_incs ~ csr ~ "," ~ rs |
+    #inc_name = pseudoinstructions_csr_rs_incs ~ (csr | integer) ~ "," ~ rs |
     #inc_name = pseudoinstructions_csr_fr_rd_incs ~ (rd ~ ",")? ~ rs |
     #inc_name = pseudoinstructions_csr_rd_rs_incs ~ (rd ~ ",")? ~ rs |
     #inc_name = pseudoinstructions_save_incs ~ rs ~ "," ~ rs1 | 
@@ -544,24 +554,26 @@ register_ABI = {
 }
 
 csr = @{
-    ^"mvendorid" | ^"marchid" | ^"mimpid" | ^"mhartid" |        //machine info
-    ^"mstatus" | ^"misa" | ^"medeleg" | ^"mideleg" | ^"mie" | ^"mtvec" | ^"mcounteren" | ^"mstatush" |   //machine trap setup
-    ^"mscracth" | ^"mepc" | ^"mcause" | ^"mtval2" | ^"mip" | ^"mtinst" | ^"mtval" |    //machine trap handling
-    (^"pmpcfg" ~ ('0'..'9')) | (^"pmpcfg1" ~ ('0'..'5')) |
-    (^"pmpaddr6" ~ ('0'..'3')) | (^"pmpaddr" ~ ('0'..'9')) | (^"pmpaddr" ~ ('1'..'5') ~ ('0'..'9')) |   //machine memory protection
-    ^"mcycleh" | ^"minstreth" | 
-    (^"mhpmcounter3" ~ ('0'..'1') ~ "h") | (^"mhpmcounter" ~ ('3'..'9') ~ "h") | (^"mhpmcounter" ~ ('1'..'2') ~ ('0'..'9') ~ "h") | 
-    ^"mcycle" | ^"minstret" | 
-    (^"mhpmcounter3" ~ ('0'..'1')) | (^"mhpmcounter" ~ ('3'..'9')) | (^"mhpmcounter" ~ ('1'..'2') ~ ('0'..'9')) |        //machine counter/timer 
-    ^"mcountinhibit" |
-    (^"mhpmevent3" ~ ('0'..'1')) | (^"mhpmevent" ~ ('3'..'9')) | (^"mhpmevent" ~ ('1'..'2') ~ ('0'..'9')) |             //machine counter setup
-    ^"tselect" | (^"tdata" ~ ('1'..'3')) |                                  //debug / trace 
-    ^"dcsr" | ^"dpc" | (^"dscratch" ~ ('0'..'1')) |                         //debug mode
-    ^"sstatus" | ^"sedeleg" | ^"sie" | ^"stvec" | ^"scounteren" |           //supervisor trap setup
-    ^"sscratch" | ^"sepc" | ^"scause" | ^"stval" | ^"sip" |                 //supervisor trap handling
-    ^"satp" |                                                               //supervisor protection 
-    ^"fflags" | ^"frm" | ^"fcsr" |
-    ^"cycleh" | ^"timeh" | ^"instreth" | ^"cycle" | ^"time" | ^"instret"    //counters and timers
+    (
+        ^"mvendorid" | ^"marchid" | ^"mimpid" | ^"mhartid" |        //machine info
+        ^"mstatush" | ^"mstatus" | ^"misa" | ^"medeleg" | ^"mideleg" | ^"mie" | ^"mtvec" | ^"mcounteren" |   //machine trap setup
+        ^"mscratch" | ^"mscracth" | ^"mepc" | ^"mcause" | ^"mtval2" | ^"mip" | ^"mtinst" | ^"mtval" |    //machine trap handling
+        (^"pmpcfg1" ~ ('0'..'5')) | (^"pmpcfg" ~ ('0'..'9')) |
+        (^"pmpaddr6" ~ ('0'..'3')) | (^"pmpaddr" ~ ('1'..'5') ~ ('0'..'9')) | (^"pmpaddr" ~ ('0'..'9')) |   //machine memory protection
+        ^"mcycleh" | ^"minstreth" | 
+        (^"mhpmcounter3" ~ ('0'..'1') ~ "h") | (^"mhpmcounter" ~ ('1'..'2') ~ ('0'..'9') ~ "h") | (^"mhpmcounter" ~ ('3'..'9') ~ "h") | 
+        ^"mcycle" | ^"minstret" | 
+        (^"mhpmcounter3" ~ ('0'..'1')) | (^"mhpmcounter" ~ ('1'..'2') ~ ('0'..'9')) | (^"mhpmcounter" ~ ('3'..'9')) |        //machine counter/timer 
+        ^"mcountinhibit" |
+        (^"mhpmevent3" ~ ('0'..'1')) | (^"mhpmevent" ~ ('1'..'2') ~ ('0'..'9')) | (^"mhpmevent" ~ ('3'..'9')) |             //machine counter setup
+        ^"tselect" | (^"tdata" ~ ('1'..'3')) |                                  //debug / trace 
+        ^"dcsr" | ^"dpc" | (^"dscratch" ~ ('0'..'1')) |                         //debug mode
+        ^"sstatus" | ^"sedeleg" | ^"sideleg" | ^"sie" | ^"stvec" | ^"scounteren" |           //supervisor trap setup
+        ^"sscratch" | ^"sepc" | ^"scause" | ^"stval" | ^"sip" |                 //supervisor trap handling
+        ^"satp" |                                                               //supervisor protection 
+        ^"fflags" | ^"frm" | ^"fcsr" |
+        ^"cycleh" | ^"timeh" | ^"instreth" | ^"cycle" | ^"time" | ^"instret"    //counters and timers
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
 }
 
 // ⁂ white space rule, which will be applied implicitly
