@@ -37,7 +37,10 @@ bgeu,false,false,false,,i
 lui,true,false,false,,i
 auipc,true,false,false,,i
 fence,false,false,false,,i
+fencetso,false,false,false,,i
+fence.tso,false,false,false,,i
 fencei,false,false,false,,zifencei
+fence.i,false,false,false,,zifencei
 ecall,false,false,false,,i
 ebreak,false,false,false,,i
 csrrw,true,false,false,,zicsr

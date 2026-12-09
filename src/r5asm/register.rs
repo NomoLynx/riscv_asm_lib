@@ -197,6 +197,7 @@ impl Register {
 
         from_abi.insert("SATP", 0x180);
 
+        from_abi.insert("MSTATUS", 0x300);
         from_abi.insert("MSSTATUS", 0x300);
         from_abi.insert("MISA", 0x301);
         from_abi.insert("MEDELEG", 0x302);
@@ -204,41 +205,43 @@ impl Register {
         from_abi.insert("MIE", 0x304);
         from_abi.insert("MTVEC", 0x305);
         from_abi.insert("MCOUNTEREN", 0x306);
+        from_abi.insert("MSTATUSH", 0x310);
         from_abi.insert("MSSTATUSH", 0x310);
 
         from_abi.insert("MCOUNTINHIBIT", 0x320);
 
-        from_abi.insert("mhpmevent3", 0x323);
-        from_abi.insert("mhpmevent4", 0x324);
-        from_abi.insert("mhpmevent5", 0x325);
-        from_abi.insert("mhpmevent6", 0x326);
-        from_abi.insert("mhpmevent7", 0x327);
-        from_abi.insert("mhpmevent8", 0x328);
-        from_abi.insert("mhpmevent9", 0x329);
-        from_abi.insert("mhpmevent10", 0x32A);
-        from_abi.insert("mhpmevent11", 0x32B);
-        from_abi.insert("mhpmevent12", 0x32C);
-        from_abi.insert("mhpmevent13", 0x32D);
-        from_abi.insert("mhpmevent14", 0x32E);
-        from_abi.insert("mhpmevent15", 0x32F);
-        from_abi.insert("mhpmevent16", 0x330);
-        from_abi.insert("mhpmevent17", 0x331);
-        from_abi.insert("mhpmevent18", 0x332);
-        from_abi.insert("mhpmevent19", 0x333);
-        from_abi.insert("mhpmevent20", 0x334);
-        from_abi.insert("mhpmevent21", 0x335);
-        from_abi.insert("mhpmevent22", 0x336);
-        from_abi.insert("mhpmevent23", 0x337);
-        from_abi.insert("mhpmevent24", 0x338);
-        from_abi.insert("mhpmevent25", 0x339);
-        from_abi.insert("mhpmevent26", 0x33A);
-        from_abi.insert("mhpmevent27", 0x33B);
-        from_abi.insert("mhpmevent28", 0x33C);
-        from_abi.insert("mhpmevent29", 0x33D);
-        from_abi.insert("mhpmevent30", 0x33E);
-        from_abi.insert("mhpmevent31", 0x33F);
+        from_abi.insert("MHPMEVENT3", 0x323);
+        from_abi.insert("MHPMEVENT4", 0x324);
+        from_abi.insert("MHPMEVENT5", 0x325);
+        from_abi.insert("MHPMEVENT6", 0x326);
+        from_abi.insert("MHPMEVENT7", 0x327);
+        from_abi.insert("MHPMEVENT8", 0x328);
+        from_abi.insert("MHPMEVENT9", 0x329);
+        from_abi.insert("MHPMEVENT10", 0x32A);
+        from_abi.insert("MHPMEVENT11", 0x32B);
+        from_abi.insert("MHPMEVENT12", 0x32C);
+        from_abi.insert("MHPMEVENT13", 0x32D);
+        from_abi.insert("MHPMEVENT14", 0x32E);
+        from_abi.insert("MHPMEVENT15", 0x32F);
+        from_abi.insert("MHPMEVENT16", 0x330);
+        from_abi.insert("MHPMEVENT17", 0x331);
+        from_abi.insert("MHPMEVENT18", 0x332);
+        from_abi.insert("MHPMEVENT19", 0x333);
+        from_abi.insert("MHPMEVENT20", 0x334);
+        from_abi.insert("MHPMEVENT21", 0x335);
+        from_abi.insert("MHPMEVENT22", 0x336);
+        from_abi.insert("MHPMEVENT23", 0x337);
+        from_abi.insert("MHPMEVENT24", 0x338);
+        from_abi.insert("MHPMEVENT25", 0x339);
+        from_abi.insert("MHPMEVENT26", 0x33A);
+        from_abi.insert("MHPMEVENT27", 0x33B);
+        from_abi.insert("MHPMEVENT28", 0x33C);
+        from_abi.insert("MHPMEVENT29", 0x33D);
+        from_abi.insert("MHPMEVENT30", 0x33E);
+        from_abi.insert("MHPMEVENT31", 0x33F);
 
         from_abi.insert("MSCRATCH", 0x340);
+        from_abi.insert("MSCRACTH", 0x340);
         from_abi.insert("MEPC", 0x341);
         from_abi.insert("MCAUSE", 0x342);
         from_abi.insert("MTVAL", 0x343);
@@ -246,87 +249,87 @@ impl Register {
         from_abi.insert("MTINST", 0x34A);
         from_abi.insert("MTVAL2", 0x34B);
 
-        from_abi.insert("pmpcfg0", 0x3A0);
-        from_abi.insert("pmpcfg1", 0x3A1);
-        from_abi.insert("pmpcfg2", 0x3A2);
-        from_abi.insert("pmpcfg3", 0x3A3);
-        from_abi.insert("pmpcfg4", 0x3A4);
-        from_abi.insert("pmpcfg5", 0x3A5);
-        from_abi.insert("pmpcfg6", 0x3A6);
-        from_abi.insert("pmpcfg7", 0x3A7);
-        from_abi.insert("pmpcfg8", 0x3A8);
-        from_abi.insert("pmpcfg9", 0x3A9);
-        from_abi.insert("pmpcfg10", 0x3AA);
-        from_abi.insert("pmpcfg11", 0x3AB);
-        from_abi.insert("pmpcfg12", 0x3AC);
-        from_abi.insert("pmpcfg13", 0x3AD);
-        from_abi.insert("pmpcfg14", 0x3AE);
-        from_abi.insert("pmpcfg15", 0x3AF);
+        from_abi.insert("PMPCFG0", 0x3A0);
+        from_abi.insert("PMPCFG1", 0x3A1);
+        from_abi.insert("PMPCFG2", 0x3A2);
+        from_abi.insert("PMPCFG3", 0x3A3);
+        from_abi.insert("PMPCFG4", 0x3A4);
+        from_abi.insert("PMPCFG5", 0x3A5);
+        from_abi.insert("PMPCFG6", 0x3A6);
+        from_abi.insert("PMPCFG7", 0x3A7);
+        from_abi.insert("PMPCFG8", 0x3A8);
+        from_abi.insert("PMPCFG9", 0x3A9);
+        from_abi.insert("PMPCFG10", 0x3AA);
+        from_abi.insert("PMPCFG11", 0x3AB);
+        from_abi.insert("PMPCFG12", 0x3AC);
+        from_abi.insert("PMPCFG13", 0x3AD);
+        from_abi.insert("PMPCFG14", 0x3AE);
+        from_abi.insert("PMPCFG15", 0x3AF);
 
-        from_abi.insert("pmpaddr0", 0x3B0);
-        from_abi.insert("pmpaddr1", 0x3B1);
-        from_abi.insert("pmpaddr2", 0x3B2);
-        from_abi.insert("pmpaddr3", 0x3B3);
-        from_abi.insert("pmpaddr4", 0x3B4);
-        from_abi.insert("pmpaddr5", 0x3B5);
-        from_abi.insert("pmpaddr6", 0x3B6);
-        from_abi.insert("pmpaddr7", 0x3B7);
-        from_abi.insert("pmpaddr8", 0x3B8);
-        from_abi.insert("pmpaddr9", 0x3B9);
-        from_abi.insert("pmpaddr10", 0x3BA);
-        from_abi.insert("pmpaddr11", 0x3BB);
-        from_abi.insert("pmpaddr12", 0x3BC);
-        from_abi.insert("pmpaddr13", 0x3BD);
-        from_abi.insert("pmpaddr14", 0x3BE);
-        from_abi.insert("pmpaddr15", 0x3BF);
-        from_abi.insert("pmpaddr16", 0x3C0);
-        from_abi.insert("pmpaddr17", 0x3C1);
-        from_abi.insert("pmpaddr18", 0x3C2);
-        from_abi.insert("pmpaddr19", 0x3C3);
-        from_abi.insert("pmpaddr20", 0x3C4);
-        from_abi.insert("pmpaddr21", 0x3C5);
-        from_abi.insert("pmpaddr22", 0x3C6);
-        from_abi.insert("pmpaddr23", 0x3C7);
-        from_abi.insert("pmpaddr24", 0x3C8);
-        from_abi.insert("pmpaddr25", 0x3C9);
-        from_abi.insert("pmpaddr26", 0x3CA);
-        from_abi.insert("pmpaddr27", 0x3CB);
-        from_abi.insert("pmpaddr28", 0x3CC);
-        from_abi.insert("pmpaddr29", 0x3CD);
-        from_abi.insert("pmpaddr30", 0x3CE);
-        from_abi.insert("pmpaddr31", 0x3CF);
-        from_abi.insert("pmpaddr32", 0x3D0);
-        from_abi.insert("pmpaddr33", 0x3D1);
-        from_abi.insert("pmpaddr34", 0x3D2);
-        from_abi.insert("pmpaddr35", 0x3D3);
-        from_abi.insert("pmpaddr36", 0x3D4);
-        from_abi.insert("pmpaddr37", 0x3D5);
-        from_abi.insert("pmpaddr38", 0x3D6);
-        from_abi.insert("pmpaddr39", 0x3D7);
-        from_abi.insert("pmpaddr40", 0x3D8);
-        from_abi.insert("pmpaddr41", 0x3D9);
-        from_abi.insert("pmpaddr42", 0x3DA);
-        from_abi.insert("pmpaddr43", 0x3DB);
-        from_abi.insert("pmpaddr44", 0x3DC);
-        from_abi.insert("pmpaddr45", 0x3DD);
-        from_abi.insert("pmpaddr46", 0x3DE);
-        from_abi.insert("pmpaddr47", 0x3DF);
-        from_abi.insert("pmpaddr48", 0x3E0);
-        from_abi.insert("pmpaddr49", 0x3E1);
-        from_abi.insert("pmpaddr50", 0x3E2);
-        from_abi.insert("pmpaddr51", 0x3E3);
-        from_abi.insert("pmpaddr52", 0x3E4);
-        from_abi.insert("pmpaddr53", 0x3E5);
-        from_abi.insert("pmpaddr54", 0x3E6);
-        from_abi.insert("pmpaddr55", 0x3E7);
-        from_abi.insert("pmpaddr56", 0x3E8);
-        from_abi.insert("pmpaddr57", 0x3E9);
-        from_abi.insert("pmpaddr58", 0x3EA);
-        from_abi.insert("pmpaddr59", 0x3EB);
-        from_abi.insert("pmpaddr60", 0x3EC);
-        from_abi.insert("pmpaddr61", 0x3ED);
-        from_abi.insert("pmpaddr62", 0x3EE);
-        from_abi.insert("pmpaddr63", 0x3EF);
+        from_abi.insert("PMPADDR0", 0x3B0);
+        from_abi.insert("PMPADDR1", 0x3B1);
+        from_abi.insert("PMPADDR2", 0x3B2);
+        from_abi.insert("PMPADDR3", 0x3B3);
+        from_abi.insert("PMPADDR4", 0x3B4);
+        from_abi.insert("PMPADDR5", 0x3B5);
+        from_abi.insert("PMPADDR6", 0x3B6);
+        from_abi.insert("PMPADDR7", 0x3B7);
+        from_abi.insert("PMPADDR8", 0x3B8);
+        from_abi.insert("PMPADDR9", 0x3B9);
+        from_abi.insert("PMPADDR10", 0x3BA);
+        from_abi.insert("PMPADDR11", 0x3BB);
+        from_abi.insert("PMPADDR12", 0x3BC);
+        from_abi.insert("PMPADDR13", 0x3BD);
+        from_abi.insert("PMPADDR14", 0x3BE);
+        from_abi.insert("PMPADDR15", 0x3BF);
+        from_abi.insert("PMPADDR16", 0x3C0);
+        from_abi.insert("PMPADDR17", 0x3C1);
+        from_abi.insert("PMPADDR18", 0x3C2);
+        from_abi.insert("PMPADDR19", 0x3C3);
+        from_abi.insert("PMPADDR20", 0x3C4);
+        from_abi.insert("PMPADDR21", 0x3C5);
+        from_abi.insert("PMPADDR22", 0x3C6);
+        from_abi.insert("PMPADDR23", 0x3C7);
+        from_abi.insert("PMPADDR24", 0x3C8);
+        from_abi.insert("PMPADDR25", 0x3C9);
+        from_abi.insert("PMPADDR26", 0x3CA);
+        from_abi.insert("PMPADDR27", 0x3CB);
+        from_abi.insert("PMPADDR28", 0x3CC);
+        from_abi.insert("PMPADDR29", 0x3CD);
+        from_abi.insert("PMPADDR30", 0x3CE);
+        from_abi.insert("PMPADDR31", 0x3CF);
+        from_abi.insert("PMPADDR32", 0x3D0);
+        from_abi.insert("PMPADDR33", 0x3D1);
+        from_abi.insert("PMPADDR34", 0x3D2);
+        from_abi.insert("PMPADDR35", 0x3D3);
+        from_abi.insert("PMPADDR36", 0x3D4);
+        from_abi.insert("PMPADDR37", 0x3D5);
+        from_abi.insert("PMPADDR38", 0x3D6);
+        from_abi.insert("PMPADDR39", 0x3D7);
+        from_abi.insert("PMPADDR40", 0x3D8);
+        from_abi.insert("PMPADDR41", 0x3D9);
+        from_abi.insert("PMPADDR42", 0x3DA);
+        from_abi.insert("PMPADDR43", 0x3DB);
+        from_abi.insert("PMPADDR44", 0x3DC);
+        from_abi.insert("PMPADDR45", 0x3DD);
+        from_abi.insert("PMPADDR46", 0x3DE);
+        from_abi.insert("PMPADDR47", 0x3DF);
+        from_abi.insert("PMPADDR48", 0x3E0);
+        from_abi.insert("PMPADDR49", 0x3E1);
+        from_abi.insert("PMPADDR50", 0x3E2);
+        from_abi.insert("PMPADDR51", 0x3E3);
+        from_abi.insert("PMPADDR52", 0x3E4);
+        from_abi.insert("PMPADDR53", 0x3E5);
+        from_abi.insert("PMPADDR54", 0x3E6);
+        from_abi.insert("PMPADDR55", 0x3E7);
+        from_abi.insert("PMPADDR56", 0x3E8);
+        from_abi.insert("PMPADDR57", 0x3E9);
+        from_abi.insert("PMPADDR58", 0x3EA);
+        from_abi.insert("PMPADDR59", 0x3EB);
+        from_abi.insert("PMPADDR60", 0x3EC);
+        from_abi.insert("PMPADDR61", 0x3ED);
+        from_abi.insert("PMPADDR62", 0x3EE);
+        from_abi.insert("PMPADDR63", 0x3EF);
 
         from_abi.insert("TSELECT", 0x7a0);
         from_abi.insert("TDATA1", 0x7a1);
@@ -340,67 +343,67 @@ impl Register {
 
         from_abi.insert("MCYCLE", 0xb00);
         from_abi.insert("MINSTRET", 0xb02);
-        from_abi.insert("mpcounter3", 0xB03);
-        from_abi.insert("mpcounter4", 0xB04);
-        from_abi.insert("mpcounter5", 0xB05);
-        from_abi.insert("mpcounter6", 0xB06);
-        from_abi.insert("mpcounter7", 0xB07);
-        from_abi.insert("mpcounter8", 0xB08);
-        from_abi.insert("mpcounter9", 0xB09);
-        from_abi.insert("mpcounter10", 0xB0A);
-        from_abi.insert("mpcounter11", 0xB0B);
-        from_abi.insert("mpcounter12", 0xB0C);
-        from_abi.insert("mpcounter13", 0xB0D);
-        from_abi.insert("mpcounter14", 0xB0E);
-        from_abi.insert("mpcounter15", 0xB0F);
-        from_abi.insert("mpcounter16", 0xB10);
-        from_abi.insert("mpcounter17", 0xB11);
-        from_abi.insert("mpcounter18", 0xB12);
-        from_abi.insert("mpcounter19", 0xB13);
-        from_abi.insert("mpcounter20", 0xB14);
-        from_abi.insert("mpcounter21", 0xB15);
-        from_abi.insert("mpcounter22", 0xB16);
-        from_abi.insert("mpcounter23", 0xB17);
-        from_abi.insert("mpcounter24", 0xB18);
-        from_abi.insert("mpcounter25", 0xB19);
-        from_abi.insert("mpcounter26", 0xB1A);
-        from_abi.insert("mpcounter27", 0xB1B);
-        from_abi.insert("mpcounter28", 0xB1C);
-        from_abi.insert("mpcounter29", 0xB1D);
-        from_abi.insert("mpcounter30", 0xB1E);
-        from_abi.insert("mpcounter31", 0xB1F);
+        from_abi.insert("MHPMCOUNTER3", 0xB03);
+        from_abi.insert("MHPMCOUNTER4", 0xB04);
+        from_abi.insert("MHPMCOUNTER5", 0xB05);
+        from_abi.insert("MHPMCOUNTER6", 0xB06);
+        from_abi.insert("MHPMCOUNTER7", 0xB07);
+        from_abi.insert("MHPMCOUNTER8", 0xB08);
+        from_abi.insert("MHPMCOUNTER9", 0xB09);
+        from_abi.insert("MHPMCOUNTER10", 0xB0A);
+        from_abi.insert("MHPMCOUNTER11", 0xB0B);
+        from_abi.insert("MHPMCOUNTER12", 0xB0C);
+        from_abi.insert("MHPMCOUNTER13", 0xB0D);
+        from_abi.insert("MHPMCOUNTER14", 0xB0E);
+        from_abi.insert("MHPMCOUNTER15", 0xB0F);
+        from_abi.insert("MHPMCOUNTER16", 0xB10);
+        from_abi.insert("MHPMCOUNTER17", 0xB11);
+        from_abi.insert("MHPMCOUNTER18", 0xB12);
+        from_abi.insert("MHPMCOUNTER19", 0xB13);
+        from_abi.insert("MHPMCOUNTER20", 0xB14);
+        from_abi.insert("MHPMCOUNTER21", 0xB15);
+        from_abi.insert("MHPMCOUNTER22", 0xB16);
+        from_abi.insert("MHPMCOUNTER23", 0xB17);
+        from_abi.insert("MHPMCOUNTER24", 0xB18);
+        from_abi.insert("MHPMCOUNTER25", 0xB19);
+        from_abi.insert("MHPMCOUNTER26", 0xB1A);
+        from_abi.insert("MHPMCOUNTER27", 0xB1B);
+        from_abi.insert("MHPMCOUNTER28", 0xB1C);
+        from_abi.insert("MHPMCOUNTER29", 0xB1D);
+        from_abi.insert("MHPMCOUNTER30", 0xB1E);
+        from_abi.insert("MHPMCOUNTER31", 0xB1F);
 
         from_abi.insert("MCYCLEH", 0xb80);
         from_abi.insert("MINSTRETH", 0xb82);
-        from_abi.insert("mhpcounter3h", 0xB83);
-        from_abi.insert("mhpcounter4h", 0xB84);
-        from_abi.insert("mhpcounter5h", 0xB85);
-        from_abi.insert("mhpcounter6h", 0xB86);
-        from_abi.insert("mhpcounter7h", 0xB87);
-        from_abi.insert("mhpcounter8h", 0xB88);
-        from_abi.insert("mhpcounter9h", 0xB89);
-        from_abi.insert("mhpcounter10h", 0xB8A);
-        from_abi.insert("mhpcounter11h", 0xB8B);
-        from_abi.insert("mhpcounter12h", 0xB8C);
-        from_abi.insert("mhpcounter13h", 0xB8D);
-        from_abi.insert("mhpcounter14h", 0xB8E);
-        from_abi.insert("mhpcounter15h", 0xB8F);
-        from_abi.insert("mhpcounter16h", 0xB90);
-        from_abi.insert("mhpcounter17h", 0xB91);
-        from_abi.insert("mhpcounter18h", 0xB92);
-        from_abi.insert("mhpcounter19h", 0xB93);
-        from_abi.insert("mhpcounter20h", 0xB94);
-        from_abi.insert("mhpcounter21h", 0xB95);
-        from_abi.insert("mhpcounter22h", 0xB96);
-        from_abi.insert("mhpcounter23h", 0xB97);
-        from_abi.insert("mhpcounter24h", 0xB98);
-        from_abi.insert("mhpcounter25h", 0xB99);
-        from_abi.insert("mhpcounter26h", 0xB9A);
-        from_abi.insert("mhpcounter27h", 0xB9B);
-        from_abi.insert("mhpcounter28h", 0xB9C);
-        from_abi.insert("mhpcounter29h", 0xB9D);
-        from_abi.insert("mhpcounter30h", 0xB9E);
-        from_abi.insert("mhpcounter31h", 0xB9F);
+        from_abi.insert("MHPMCOUNTER3H", 0xB83);
+        from_abi.insert("MHPMCOUNTER4H", 0xB84);
+        from_abi.insert("MHPMCOUNTER5H", 0xB85);
+        from_abi.insert("MHPMCOUNTER6H", 0xB86);
+        from_abi.insert("MHPMCOUNTER7H", 0xB87);
+        from_abi.insert("MHPMCOUNTER8H", 0xB88);
+        from_abi.insert("MHPMCOUNTER9H", 0xB89);
+        from_abi.insert("MHPMCOUNTER10H", 0xB8A);
+        from_abi.insert("MHPMCOUNTER11H", 0xB8B);
+        from_abi.insert("MHPMCOUNTER12H", 0xB8C);
+        from_abi.insert("MHPMCOUNTER13H", 0xB8D);
+        from_abi.insert("MHPMCOUNTER14H", 0xB8E);
+        from_abi.insert("MHPMCOUNTER15H", 0xB8F);
+        from_abi.insert("MHPMCOUNTER16H", 0xB90);
+        from_abi.insert("MHPMCOUNTER17H", 0xB91);
+        from_abi.insert("MHPMCOUNTER18H", 0xB92);
+        from_abi.insert("MHPMCOUNTER19H", 0xB93);
+        from_abi.insert("MHPMCOUNTER20H", 0xB94);
+        from_abi.insert("MHPMCOUNTER21H", 0xB95);
+        from_abi.insert("MHPMCOUNTER22H", 0xB96);
+        from_abi.insert("MHPMCOUNTER23H", 0xB97);
+        from_abi.insert("MHPMCOUNTER24H", 0xB98);
+        from_abi.insert("MHPMCOUNTER25H", 0xB99);
+        from_abi.insert("MHPMCOUNTER26H", 0xB9A);
+        from_abi.insert("MHPMCOUNTER27H", 0xB9B);
+        from_abi.insert("MHPMCOUNTER28H", 0xB9C);
+        from_abi.insert("MHPMCOUNTER29H", 0xB9D);
+        from_abi.insert("MHPMCOUNTER30H", 0xB9E);
+        from_abi.insert("MHPMCOUNTER31H", 0xB9F);
         
         from_abi.insert("CYCLE", 0xc00);
         from_abi.insert("TIME", 0xc01);
@@ -507,12 +510,20 @@ impl Register {
     where   S: AsRef<str>,
     {
         let normalized = name.as_ref().trim().to_ascii_uppercase();
+        if (normalized.starts_with("PMPCFG") && normalized["PMPCFG".len()..].parse::<u8>().is_ok_and(|n| n <= 15))
+            || (normalized.starts_with("PMPADDR") && normalized["PMPADDR".len()..].parse::<u8>().is_ok_and(|n| n <= 63))
+            || (normalized.starts_with("MHPMEVENT") && normalized["MHPMEVENT".len()..].parse::<u8>().is_ok_and(|n| (3..=31).contains(&n)))
+            || (normalized.starts_with("MHPMCOUNTER") && normalized.strip_suffix('H').unwrap_or(&normalized)["MHPMCOUNTER".len()..].parse::<u8>().is_ok_and(|n| (3..=31).contains(&n)))
+        {
+            return true;
+        }
         matches!(
             normalized.as_str(),
             "SSTATUS" | "SEDELEG" | "SIDELEG" | "SIE" | "STVEC" | "SCOUNTEREN"
                 | "SSCRATCH" | "SEPC" | "SCAUSE" | "STVAL" | "SIP"
                 | "SATP"
-                | "MSSTATUS" | "MISA" | "MEDELEG" | "MIDELEG" | "MIE" | "MTVEC" | "MCOUNTEREN" | "MSSTATUSH"
+                | "MSTATUS" | "MSSTATUS" | "MISA" | "MEDELEG" | "MIDELEG" | "MIE" | "MTVEC" | "MCOUNTEREN" | "MSTATUSH" | "MSSTATUSH"
+                | "MSCRATCH" | "MSCRACTH" | "MEPC" | "MCAUSE" | "MTVAL" | "MIP" | "MTINST" | "MTVAL2"
                 | "MCOUNTINHIBIT"
                 | "TSELECT" | "TDATA1" | "TDATA2" | "TDATA3"
                 | "DCSR" | "DPC" | "DSCRATCH0" | "DSCRATCH1"
@@ -522,13 +533,6 @@ impl Register {
                 | "CYCLEH"  |  "TIMEH"  |  "INSTRETH"
                 | "MVENDORID"  |  "MARCHID"  |  "MIMPID"  |  "MHARTID"
                 | "FFLAGS" | "FRM" | "FCSR" 
-                | "pmpcfg0" | "pmpcfg1" | "pmpcfg2" | "pmpcfg3" | "pmpcfg4" | "pmpcfg5" | "pmpcfg6" | "pmpcfg7"
-                | "pmpcfg8" | "pmpcfg9" | "pmpcfg10" | "pmpcfg11" | "pmpcfg12" | "pmpcfg13" | "pmpcfg14" | "pmpcfg15"
-                | "pmpaddr0" | "pmpaddr1" | "pmpaddr2" | "pmpaddr3" | "pmpaddr4" | "pmpaddr5" | "pmpaddr6" | "pmpaddr7"
-                | "pmpaddr8" | "pmpaddr9" | "pmpaddr10" | "pmpaddr11" | "pmpaddr12" | "pmpaddr13" | "pmpaddr14" | "pmpaddr15" | "pmpaddr16"
-                | "pmpaddr17" | "pmpaddr18" | "pmpaddr19" | "pmpaddr20" | "pmpaddr21" | "pmpaddr22" | "pmpaddr23" | "pmpaddr24" | "pmpaddr25" | "pmpaddr26" | "pmpaddr27" | "pmpaddr28" | "pmpaddr29" | "pmpaddr30" | "pmpaddr31" | "pmpaddr32" 
-                | "pmpaddr33" | "pmpaddr34" | "pmpaddr35" | "pmpaddr36" | "pmpaddr37" | "pmpaddr38" | "pmpaddr39" | "pmpaddr40" | "pmpaddr41" | "pmpaddr42" | "pmpaddr43" | "pmpaddr44" | "pmpaddr45" | "pmpaddr46" | "pmpaddr47" | "pmpaddr48" 
-                | "pmpaddr49" | "pmpaddr50" | "pmpaddr51" | "pmpaddr52" | "pmpaddr53" | "pmpaddr54" | "pmpaddr55" | "pmpaddr56" | "pmpaddr57" | "pmpaddr58" | "pmpaddr59" | "pmpaddr60" | "pmpaddr61" | "pmpaddr62" | "pmpaddr63"
         )
     }
 
