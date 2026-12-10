@@ -527,7 +527,7 @@ use super::*;
             .collect::<Vec<_>>();
 
         assert!(
-            words.contains(&0x446070d3),
+            words.contains(&0x448070d3),
             "missing FCVT.BF16.S encoding; words: {words:?}",
         );
         assert!(
