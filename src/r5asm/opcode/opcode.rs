@@ -37,7 +37,8 @@ impl OpCode {
             "OR" => Some(Self::Or),
             "AND" => Some(Self::And),
             "FENCE" => Some(Self::Fence),
-            "FENCEI" => Some(Self::Fencei),
+            "FENCE.TSO" | "FENCETSO" => Some(Self::Fencetso),
+            "FENCE.I" | "FENCEI" => Some(Self::Fencei),
             "CSRRW" => Some(Self::Csrrw),
             "CSRRS" => Some(Self::Csrrs),
             "CSRRC" => Some(Self::Csrrc),
@@ -378,6 +379,7 @@ impl OpCode {
             0b0010_111 | 
             0b0110_111 => InstructionTypes::U,
             0b0000_111 |
+            0b0001_111 |
             0b1100_111 | 
             0b0010_011 | 
             0b1110_011 | 

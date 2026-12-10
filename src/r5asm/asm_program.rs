@@ -1452,10 +1452,31 @@ impl AsmProgram {
                         rs1 = inc.get_register_id_as_string(InstructionRegisterName::Rs2, regs)?;  //reg in rs2 location will be treated as rs1
                     }
                     else {
-                        let value = inc.imm_to_u32()?;
-                        rs1 = format!("{value:0>5b}");
+                        let uimm = inc.imm_to_i64()?;
+                        if !(0..=31).contains(&uimm) {
+                            return Err(AsmError::ConversionFailed(
+                                (file!(), line!()).into(),
+                                format!("CSR immediate {uimm} out of 5-bit unsigned range 0..=31"),
+                            ));
+                        }
+                        rs1 = format!("{uimm:0>5b}");
                     }
-                    let value = u32::from_str_radix(&inc.get_register_id_as_string(InstructionRegisterName::Rs1, regs)?, 2).unwrap(); //reg in rs1 location is the control reg and will serve as imm
+                    let value = if let Ok(reg_bits) = inc.get_register_id_as_string(InstructionRegisterName::Rs1, regs) {
+                        u32::from_str_radix(&reg_bits, 2).unwrap()
+                    } else if let Some(csr_raw) = inc.r1_name.as_ref() {
+                        let parsed = core_utils::number::get_i64_from_str(csr_raw).map_err(|_| {
+                            AsmError::ConversionFailed((file!(), line!()).into(), format!("invalid CSR specifier '{csr_raw}'"))
+                        })?;
+                        if !(0..=0xfff).contains(&parsed) {
+                            return Err(AsmError::ConversionFailed(
+                                (file!(), line!()).into(),
+                                format!("CSR address {csr_raw} out of 12-bit range 0..=0xfff"),
+                            ));
+                        }
+                        parsed as u32
+                    } else {
+                        return Err(AsmError::ConversionFailed((file!(), line!()).into(), "missing CSR operand".into()));
+                    };
                     let mut imm_str: String = format!("{value:0>imm_len$b}");
 
                     if imm_str.len() > imm_len {
@@ -1474,7 +1495,11 @@ impl AsmProgram {
                 }
                 else {                    
                     let rs1 = inc.get_register_id_as_string(InstructionRegisterName::Rs1, regs)?;
-                    let value = inc.label_virtual_address;
+                    let value = if inc.label_virtual_address == 0 && inc.rel_fun.is_none() {
+                        inc.get_imm_value_from_imm_string().map(|v| v as u32).unwrap_or(0)
+                    } else {
+                        inc.label_virtual_address
+                    };
                     let mut imm_str: String = format!("{value:0>imm_len$b}");
                     
                     if imm_str.len() > imm_len {
@@ -2063,5 +2088,155 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
                 Err(other) => panic!("unexpected error type: {other:?}"),
                 Ok(_) => panic!("expected semantic error for instruction in .bss"),
             }
+        }
+
+        fn assemble_words(input: &str) -> Result<Vec<u32>, AsmError> {
+            let mut config = CodeGenConfiguration::default();
+            config.set_optimize_to_compact_code(false);
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)?;
+            program.second_round(&mut config)?;
+            program.third_round()?;
+            let codes: Vec<MachineCode> = program.get_code_bin(*config.get_build_target())?.into();
+            Ok(codes
+                .into_iter()
+                .map(|c| {
+                    let b = c.to_vec();
+                    assert_eq!(b.len(), 4, "expected 32-bit instruction word");
+                    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+                })
+                .collect())
+        }
+
+        #[test]
+        fn fence_and_zifencei_encode_exact_spec_words() {
+            let words = assemble_words(
+                ".text\n_start:\n\
+                 fence\n\
+                 fence iorw, iorw\n\
+                 fence rw, rw\n\
+                 fence rw, w\n\
+                 fence r, rw\n\
+                 fence i, o\n\
+                 fence.tso\n\
+                 fence.i\n\
+                 pause\n",
+            )
+            .expect("fence/fence.tso/fence.i/pause should assemble");
+
+            assert_eq!(
+                words,
+                vec![
+                    0x0ff0_000f, // fence -> fence iorw, iorw
+                    0x0ff0_000f, // fence iorw, iorw
+                    0x0330_000f, // fence rw, rw
+                    0x0310_000f, // fence rw, w
+                    0x0230_000f, // fence r, rw
+                    0x0840_000f, // fence i, o
+                    0x8330_000f, // fence.tso
+                    0x0000_100f, // fence.i
+                    0x0100_000f, // pause
+                ]
+            );
+
+            assert!(
+                assemble_words(".text\n_start:\nfence wr, rw\n").is_err(),
+                "non-canonical fence ordering should be rejected"
+            );
+            assert!(
+                assemble_words(".text\n_start:\nfence rr, w\n").is_err(),
+                "duplicate fence ordering should be rejected"
+            );
+            let mut config = CodeGenConfiguration::default();
+            let fence_i = Instruction::from_string("fence.i", &mut config)
+                .expect("fence.i should parse");
+            assert_eq!(
+                super::super::meta::instruction_register_meta::InstructionRegisterMeta::get_inc_extension(&fence_i[0]),
+                vec!["zifencei".to_string()]
+            );
+            let fence_tso = Instruction::from_string("fence.tso", &mut config)
+                .expect("fence.tso should parse");
+            assert_eq!(
+                super::super::meta::instruction_register_meta::InstructionRegisterMeta::get_inc_extension(&fence_tso[0]),
+                vec!["i".to_string()]
+            );
+        }
+
+        #[test]
+        fn zicsr_instructions_and_pseudos_encode_exact_spec_words() {
+            let words = assemble_words(
+                ".text\n_start:\n\
+                 csrrw a0, fflags, a1\n\
+                 csrrs a2, frm, a3\n\
+                 csrrc a4, fcsr, a5\n\
+                 csrrwi a0, fflags, 0\n\
+                 csrrsi a2, frm, 7\n\
+                 csrrci a4, fcsr, 31\n\
+                 csrrs t0, 0x001, zero\n\
+                 csrrw zero, mstatus, t1\n\
+                 csrrw zero, mscratch, t2\n\
+                 csrrs t3, mhpmcounter10, zero\n\
+                 csrrs t4, pmpaddr12, zero\n\
+                 csrr a0, fcsr\n\
+                 csrw fflags, a1\n\
+                 csrs fflags, a2\n\
+                 csrc fflags, a3\n\
+                 csrwi frm, 2\n\
+                 csrsi fflags, 4\n\
+                 csrci fflags, 8\n\
+                 frrm a0\n\
+                 fsrm a1, a2\n\
+                 fsrm a3\n\
+                 fsrmi a4, 3\n\
+                 fsrmi 1\n\
+                 fsflagsi a5, 16\n\
+                 fsflagsi 5\n\
+                 fscsr a6\n",
+            )
+            .expect("Zicsr base and pseudo instructions should assemble");
+
+            assert_eq!(
+                words,
+                vec![
+                    0x0015_9573, // csrrw a0(x10), fflags(0x001), a1(x11)
+                    0x0026_a673, // csrrs a2(x12), frm(0x002), a3(x13)
+                    0x0037_b773, // csrrc a4(x14), fcsr(0x003), a5(x15)
+                    0x0010_5573, // csrrwi a0(x10), fflags(0x001), 0
+                    0x0023_e673, // csrrsi a2(x12), frm(0x002), 7
+                    0x003f_f773, // csrrci a4(x14), fcsr(0x003), 31
+                    0x0010_22f3, // csrrs t0(x5), 0x001, zero
+                    0x3003_1073, // csrrw zero, mstatus(0x300), t1(x6)
+                    0x3403_9073, // csrrw zero, mscratch(0x340), t2(x7)
+                    0xb0a0_2e73, // csrrs t3(x28), mhpmcounter10(0xb0a), zero
+                    0x3bc0_2ef3, // csrrs t4(x29), pmpaddr12(0x3bc), zero
+                    0x0030_2573, // csrr a0, fcsr -> csrrs a0, fcsr, x0
+                    0x0015_9073, // csrw fflags, a1 -> csrrw x0, fflags, a1
+                    0x0016_2073, // csrs fflags, a2 -> csrrs x0, fflags, a2
+                    0x0016_b073, // csrc fflags, a3 -> csrrc x0, fflags, a3
+                    0x0021_5073, // csrwi frm, 2 -> csrrwi x0, frm, 2
+                    0x0012_6073, // csrsi fflags, 4 -> csrrsi x0, fflags, 4
+                    0x0014_7073, // csrci fflags, 8 -> csrrci x0, fflags, 8
+                    0x0020_2573, // frrm a0 -> csrrs a0, frm, x0
+                    0x0026_15f3, // fsrm a1, a2 -> csrrw a1, frm, a2
+                    0x0026_9073, // fsrm a3 -> csrrw x0, frm, a3
+                    0x0021_d773, // fsrmi a4, 3 -> csrrwi a4, frm, 3
+                    0x0020_d073, // fsrmi 1 -> csrrwi x0, frm, 1
+                    0x0018_57f3, // fsflagsi a5, 16 -> csrrwi a5, fflags, 16
+                    0x0012_d073, // fsflagsi 5 -> csrrwi x0, fflags, 5
+                    0x0038_1073, // fscsr a6 -> csrrw x0, fcsr, a6
+                ]
+            );
+
+            assert!(
+                assemble_words(".text\n_start:\ncsrrwi a0, fflags, 32\n").is_err(),
+                "uimm > 31 must be rejected"
+            );
+            assert!(
+                assemble_words(".text\n_start:\ncsrrsi a0, fflags, -1\n").is_err(),
+                "negative uimm must be rejected"
+            );
+            assert!(
+                assemble_words(".text\n_start:\ncsrrs a0, 0x1000, zero\n").is_err(),
+                "CSR address > 0xfff must be rejected"
+            );
         }
     }
