@@ -1048,6 +1048,32 @@ impl Instruction {
                                     r2.set_imm(Some("0".into()));
                                     Ok(la_incs.iter().chain([r2].iter()).cloned().collect())
                                 }
+                                "fmv.h" | "fmv.s" | "fmv.d" |
+                                "fabs.h" | "fabs.s" | "fabs.d" |
+                                "fneg.h" | "fneg.s" | "fneg.d" => {
+                                    let target = match inc_name_low_case {
+                                        "fmv.h" => "fsgnj.h",
+                                        "fmv.s" => "fsgnj.s",
+                                        "fmv.d" => "fsgnj.d",
+                                        "fabs.h" => "fsgnjx.h",
+                                        "fabs.s" => "fsgnjx.s",
+                                        "fabs.d" => "fsgnjx.d",
+                                        "fneg.h" => "fsgnjn.h",
+                                        "fneg.s" => "fsgnjn.s",
+                                        "fneg.d" => "fsgnjn.d",
+                                        _ => unreachable!(),
+                                    };
+                                    let (base_name, base_type) = Self::get_inc_and_inc_type(target)?;
+                                    let r = Self::new_r0_r1_r2(
+                                        base_name,
+                                        base_type,
+                                        BasicInstructionExtensions::RvfInstructions,
+                                        p,
+                                        p1,
+                                        p1,
+                                    );
+                                    Ok([r].to_vec())
+                                }
                                 _ => {
                                     Self::get_pseudo_replacement(inc_name_low_case, [p, p1], config)
                                 }
