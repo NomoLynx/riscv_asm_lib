@@ -125,16 +125,54 @@ pub (self) mod tests {
     fn test_bfloat16_conversion_encoding() {
         let input = ".text\n\
 fcvt.bf16.s fa0, fa1\n\
-fcvt.s.bf16 fa2, fa3\n";
+fcvt.s.bf16 fa2, fa3\n\
+fcvt.bf16.s fa0, fa1, rmm\n\
+fcvt.bf16.s fa0, fa1, rtz\n";
 
         let params = build_snippet_parameters::BuildSnippetParameters::default();
         let bytes = assembler::build_asm_snippet(input, &params)
             .expect("BFloat16 conversion snippet should build");
         let words = decode_u32_words(&bytes);
 
-        assert_eq!(words.len(), 2);
-        assert_eq!(words[0], 0x4465f553);
+        assert_eq!(words.len(), 4);
+        assert_eq!(words[0], 0x4485f553);
         assert_eq!(words[1], 0x4066f653);
+        assert_eq!(words[2], 0x4485c553);
+        assert_eq!(words[3], 0x44859553);
+    }
+
+    #[test]
+    fn test_fp_move_abs_neg_pseudoinstructions() {
+        let input = ".text\n\
+fmv.h fa0, fa1\n\
+fabs.h fa2, fa3\n\
+fneg.h fa4, fa5\n\
+fmv.s fa0, fa1\n\
+fabs.s fa2, fa3\n\
+fneg.s fa4, fa5\n\
+fmv.d fa0, fa1\n\
+fabs.d fa2, fa3\n\
+fneg.d fa4, fa5\n";
+
+        let params = build_snippet_parameters::BuildSnippetParameters::default();
+        let bytes = assembler::build_asm_snippet(input, &params)
+            .expect("FP move/abs/neg pseudoinstruction snippet should build");
+        let words = decode_u32_words(&bytes);
+
+        assert_eq!(
+            words,
+            vec![
+                0x24b58553, // fsgnj.h fa0, fa1, fa1
+                0x24d6a653, // fsgnjx.h fa2, fa3, fa3
+                0x24f79753, // fsgnjn.h fa4, fa5, fa5
+                0x20b58553, // fsgnj.s fa0, fa1, fa1
+                0x20d6a653, // fsgnjx.s fa2, fa3, fa3
+                0x20f79753, // fsgnjn.s fa4, fa5, fa5
+                0x22b58553, // fsgnj.d fa0, fa1, fa1
+                0x22d6a653, // fsgnjx.d fa2, fa3, fa3
+                0x22f79753, // fsgnjn.d fa4, fa5, fa5
+            ]
+        );
     }
 
     #[test]
