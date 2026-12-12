@@ -12,6 +12,8 @@ pub mod directive;
 mod compact_inc;
 #[cfg(test)]
 mod compact_regression_tests;
+#[cfg(test)]
+mod bitmanip_regression_tests;
 pub mod code_gen_config;
 pub mod asm_solution;
 pub mod assembler;

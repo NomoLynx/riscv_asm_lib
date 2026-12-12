@@ -154,7 +154,7 @@ impl Instruction {
     /// Returns the corresponding immediate value as a string if applicable.
     /// For example, "clz" returns "1536", "ctz" returns "1537", etc.
     /// Returns None if the instruction does not have a fixed immediate value.
-    fn process_fixed_i_imm_value(inc_name: &str) -> Option<String> {
+    fn process_fixed_i_imm_value(inc_name: &str, build_target: u8) -> Option<String> {
         match inc_name.to_lowercase().as_str() {
             "fence" => Some("255".to_string()),    // 0x0ff: fm=0, pred=iorw, succ=iorw
             "fence.tso" => Some("2099".to_string()), // 0x833: fm=0b1000, pred=rw, succ=rw
@@ -166,7 +166,7 @@ impl Instruction {
             "sext.h" => Some("1541".to_string()),  // 0b011000000101
             "sext.w" => Some("0".to_string()),     // alias form of addiw rd, rs1, 0
             "orc.b" => Some("647".to_string()),    // 0b001010000111
-            "rev8" => Some("1720".to_string()),    // 0b011010111000 (rv64)
+            "rev8" => Some(if build_target == 4 { "1688" } else { "1720" }.to_string()),
             "clzw" => Some("1536".to_string()),    // 0b011000000000 (RV64 word)
             "ctzw" => Some("1537".to_string()),    // 0b011000000001 (RV64 word)
             "cpopw" => Some("1538".to_string()),   // 0b011000000010 (RV64 word)
@@ -188,7 +188,7 @@ impl Instruction {
         }
     }
 
-    fn process_shamt_value(inc_name:&String, p2:&Pair<Rule>) -> Result<String, AsmError> {
+    fn process_shamt_value(inc_name:&str, p2:&Pair<Rule>, build_target: u8) -> Result<String, AsmError> {
         let imm = match inc_name.to_lowercase().as_str() {
             "slliw" |
             "srliw" => {
@@ -205,35 +205,22 @@ impl Instruction {
                 let imm_value = (pair_to_i64(p2)? & 0x1f) | 0x400;
                 format!("{imm_value}")
             }
-            "rori" => {
-                // rori encodes 0b0110000 in imm[11:5] with shamt in imm[4:0].
-                let imm_value = (pair_to_i64(p2)? & 0x1f) | 0x600;
-                format!("{imm_value}")
-            }
-            "slli.uw" => {
-                // slli.uw encodes funct7=0b0000100 in imm[11:5] with shamt in imm[4:0].
-                let imm_value = (pair_to_i64(p2)? & 0x1f) | 0x80;
-                format!("{imm_value}")
-            }
-            "bclri" | "bexti" => {
-                // bclri/bexti encode 0b0100100 in imm[11:5] with shamt in imm[4:0].
-                let imm_value = (pair_to_i64(p2)? & 0x1f) | 0x480;
-                format!("{imm_value}")
-            }
-            "binvi" => {
-                // binvi encodes 0b0110100 in imm[11:5] with shamt in imm[4:0].
-                let imm_value = (pair_to_i64(p2)? & 0x1f) | 0x680;
-                format!("{imm_value}")
-            }
-            "bseti" => {
-                // bseti encodes 0b0010100 in imm[11:5] with shamt in imm[4:0].
-                let imm_value = (pair_to_i64(p2)? & 0x1f) | 0x280;
-                format!("{imm_value}")
-            }
-            "roriw" => {
-                // roriw encodes 0b0110000 in imm[11:5] with shamt in imm[4:0] (RV64 word).
-                let imm_value = (pair_to_i64(p2)? & 0x1f) | 0x600;
-                format!("{imm_value}")
+            "rori" | "slli.uw" | "bclri" | "bexti" | "binvi" | "bseti" | "roriw" => {
+                let bits = if inc_name.eq_ignore_ascii_case("roriw") { 32 } else { i64::from(build_target) * 8 };
+                let value = pair_to_i64(p2)?;
+                if !matches!(bits, 32 | 64) || !(0..bits).contains(&value) {
+                    return Err(AsmError::GeneralError((file!(), line!()).into(),
+                        format!("{inc_name} immediate must be in [0,{}], got {value}", bits - 1)));
+                }
+                let prefix = match inc_name.to_ascii_lowercase().as_str() {
+                    "rori" | "roriw" => 0x600,
+                    "slli.uw" => 0x080,
+                    "bclri" | "bexti" => 0x480,
+                    "binvi" => 0x680,
+                    "bseti" => 0x280,
+                    _ => unreachable!(),
+                };
+                format!("{}", prefix | value)
             }
             "aes64ks1i" => {
                 // aes64ks1i uses imm[11:5]=0b0011000, imm[4]=1, imm[3:0]=rnum (0..10).
@@ -604,6 +591,31 @@ impl Instruction {
         
         let extension_inc = inner.into_inner().nth(0).unwrap();
         let inc_name = Self::get_inc(&extension_inc)?;
+        let lower_name = inc_name.to_ascii_lowercase();
+        let rv32_only = matches!(lower_name.as_str(), "zip" | "unzip");
+        let rv64_only = matches!(
+            lower_name.as_str(),
+            "packw"
+                | "add.uw"
+                | "sh1add.uw"
+                | "sh2add.uw"
+                | "sh3add.uw"
+                | "slli.uw"
+                | "clzw"
+                | "ctzw"
+                | "cpopw"
+                | "rolw"
+                | "rorw"
+                | "roriw"
+        );
+        if (rv32_only && *config.get_build_target() != 4)
+            || (rv64_only && *config.get_build_target() != 8)
+        {
+            return Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                format!("{inc_name} is not valid for the configured XLEN"),
+            ));
+        }
         let inc_name_location = Self::get_inc_name_range(&extension_inc);
         let extention_type = 
             if inner_rule == Rule::pseudoinstructions { BasicInstructionExtensions::PseudoInstructions } 
@@ -631,7 +643,7 @@ impl Instruction {
                             Ok([Self::new_r0(inc_name, inc_type, extention_type, p)].to_vec()),
                         [_] => {
                             let mut r = Self::new(inc_name, inc_type, extention_type);
-                            if let Some(imm) = Self::process_fixed_i_imm_value(&r.name) {
+                            if let Some(imm) = Self::process_fixed_i_imm_value(&r.name, *config.get_build_target()) {
                                 r.set_imm(Some(imm.into()));
                             }
                             Ok([r].to_vec())
@@ -658,7 +670,7 @@ impl Instruction {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::var_name, p2)] |
                     [_, (Rule::registers, p), (Rule::integer, p2), (Rule::registers, p1)] |
                     [_, (Rule::registers, p), (Rule::var_name, p2), (Rule::registers, p1)] => {
-                        let imm = Self::process_shamt_value(&inc_name, p2)?;
+                        let imm = Self::process_shamt_value(&inc_name, p2, *config.get_build_target())?;
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         r.set_imm_from_pair(p2);
                         r.set_imm(Some(imm.into()));
@@ -672,11 +684,15 @@ impl Instruction {
                         Ok([r].to_vec())
                     }
                     [_, (Rule::registers, p), (Rule::registers, p1)] => {
-                        let fixed_imm = Self::process_fixed_i_imm_value(&inc_name);
+                        let fixed_imm = Self::process_fixed_i_imm_value(&inc_name, *config.get_build_target());
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         if r.name.to_ascii_lowercase() == "zext.h" {
                             // zext.h is an alias form that fixes rs2 to x0.
                             r.r2_name = Some("x0".to_string());
+                            if *config.get_build_target() == 4 {
+                                // The RV32 alias uses PACK, not the RV64 PACKW encoding.
+                                r.name = "pack".to_string();
+                            }
                         } else if let Some(imm) = fixed_imm {
                             r.set_imm(Some(imm.into()));
                         }
@@ -718,7 +734,7 @@ impl Instruction {
                     }
                     [_] => {
                         let mut r = Self::new(inc_name, inc_type, extention_type);
-                        if let Some(imm) = Self::process_fixed_i_imm_value(&r.name) {
+                        if let Some(imm) = Self::process_fixed_i_imm_value(&r.name, *config.get_build_target()) {
                             r.set_imm(Some(imm.into()));
                         }
                         Ok([r].to_vec())
@@ -764,7 +780,7 @@ impl Instruction {
                 match rules.as_slice() {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::var_name, p2)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::integer, p2)] => {
-                        let imm = Self::process_shamt_value(&inc_name, p2)?;
+                        let imm = Self::process_shamt_value(&inc_name, p2, *config.get_build_target())?;
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         r.set_imm_from_pair(p2);
                         r.set_imm(Some(imm.into()));
@@ -773,7 +789,7 @@ impl Instruction {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2)] => 
                         Ok([Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
                     [_, (Rule::registers, p), (Rule::registers, p1)] => {
-                        let fixed_imm = Self::process_fixed_i_imm_value(&inc_name);
+                        let fixed_imm = Self::process_fixed_i_imm_value(&inc_name, *config.get_build_target());
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         if let Some(imm) = fixed_imm {
                             r.set_imm(Some(imm.into()));
@@ -792,7 +808,7 @@ impl Instruction {
                 match rules.as_slice() {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::var_name, p2)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::integer, p2)] => {
-                        let imm = Self::process_shamt_value(&inc_name, p2)?;
+                        let imm = Self::process_shamt_value(&inc_name, p2, *config.get_build_target())?;
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         r.set_imm_from_pair(p2);
                         r.set_imm(Some(imm.into()));
@@ -824,7 +840,7 @@ impl Instruction {
                 match rules.as_slice() {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::var_name, p2)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::integer, p2)] => {
-                        let imm = Self::process_shamt_value(&inc_name, p2)?;
+                        let imm = Self::process_shamt_value(&inc_name, p2, *config.get_build_target())?;
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         r.set_imm_from_pair(p2);
                         r.set_imm(Some(imm.into()));
@@ -840,7 +856,7 @@ impl Instruction {
                 match rules.as_slice() {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::var_name, p2)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::integer, p2)] => {
-                        let imm = Self::process_shamt_value(&inc_name, p2)?;
+                        let imm = Self::process_shamt_value(&inc_name, p2, *config.get_build_target())?;
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         r.set_imm_from_pair(p2);
                         r.set_imm(Some(imm.into()));
@@ -849,9 +865,14 @@ impl Instruction {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2)] =>
                         Ok([Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
                     [_, (Rule::registers, p), (Rule::registers, p1)] => {
-                        let fixed_imm = Self::process_fixed_i_imm_value(&inc_name);
+                        let fixed_imm = Self::process_fixed_i_imm_value(&inc_name, *config.get_build_target());
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
-                        if let Some(imm) = fixed_imm {
+                        if r.name.to_ascii_lowercase() == "zext.h" {
+                            r.r2_name = Some("x0".to_string());
+                            if *config.get_build_target() == 4 {
+                                r.name = "pack".to_string();
+                            }
+                        } else if let Some(imm) = fixed_imm {
                             r.set_imm(Some(imm.into()));
                         }
 
@@ -866,7 +887,7 @@ impl Instruction {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2)] =>
                         Ok([Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
                     [_, (Rule::registers, p), (Rule::registers, p1)] => {
-                        let fixed_imm = Self::process_fixed_i_imm_value(&inc_name);
+                        let fixed_imm = Self::process_fixed_i_imm_value(&inc_name, *config.get_build_target());
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         if let Some(imm) = fixed_imm {
                             r.set_imm(Some(imm.into()));
@@ -876,7 +897,7 @@ impl Instruction {
                     }
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::integer, p2)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::var_name, p2)] => {
-                        let imm = Self::process_shamt_value(&inc_name, p2)?;
+                        let imm = Self::process_shamt_value(&inc_name, p2, *config.get_build_target())?;
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         r.set_imm_from_pair(p2);
                         r.set_imm(Some(imm.into()));
