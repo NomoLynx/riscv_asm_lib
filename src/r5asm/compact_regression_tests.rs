@@ -171,3 +171,70 @@ fn compact_conversion_keeps_non_equivalent_and_unsupported_forms() {
         assert!(parse(source, 8).convert_to_compact().is_none(), "{source}");
     }
 }
+
+#[test]
+fn compact_addi4spn_three_operand_and_nop_hint_forms() {
+    for (source, expected) in [
+        ("c.addi4spn x8, x2, 4", 0x0040u16),
+        ("c.addi4spn x15, sp, 1020", 0x1ffc),
+        ("c.nop", 0x0001),
+        ("c.nop 0", 0x0001),
+        ("c.nop -32", 0x1001),
+        ("c.nop 31", 0x007d),
+    ] {
+        let instruction = parse(source, 8);
+        let machine = get_machine_code_from_compact_inc(&instruction, 0, &Register::new(), 8)
+            .unwrap_or_else(|err| panic!("{source}: {err:?}"));
+        assert_eq!(machine.to_vec(), expected.to_le_bytes(), "{source}");
+    }
+
+    for bad in ["c.addi4spn x8, x3, 4", "c.nop 32", "c.nop -33"] {
+        let instruction = parse(bad, 8);
+        assert!(
+            get_machine_code_from_compact_inc(&instruction, 0, &Register::new(), 8).is_err(),
+            "{bad} must be rejected"
+        );
+    }
+
+    for bad_syntax in ["c.j x1", "c.jal x8", "c.jr 4", "c.jalr 8"] {
+        let mut config = CodeGenConfiguration::default();
+        assert!(
+            Instruction::from_string(bad_syntax, &mut config).is_err(),
+            "{bad_syntax} must fail grammar parsing"
+        );
+    }
+}
+
+#[test]
+fn compact_label_jumps_and_branches_resolve_without_panic() {
+    // RV32: _start (0) -> c.jal t0_landing (+6 -> 0x2019), addi (2..6), t0_landing (6): c.j done (+4 -> 0xa011), c.nop (8..10), done (10): c.jr x1 (0x8082)
+    let mut cfg32 = CodeGenConfiguration::default();
+    cfg32.set_build_target(4);
+    let src32 = ".text\n\
+_start:\n\
+    c.jal t0_landing\n\
+    addi x0, x0, 0\n\
+t0_landing:\n\
+    c.j done\n\
+    c.nop\n\
+done:\n\
+    c.beqz x8, _start\n\
+    c.bnez x9, t0_landing\n\
+    c.jr x1\n\
+after_jr:\n\
+    c.jalr x1\n\
+after_jalr:\n\
+    c.nop\n";
+    let mut prog32 = super::assembler::parse_asm(src32, &mut cfg32).expect("RV32 C source should parse");
+    prog32.second_round(&mut cfg32).expect("RV32 second round");
+    prog32.third_round().expect("RV32 third round");
+    let elf32 = prog32.generate_binary(&mut cfg32).expect("RV32 ELF should build");
+    assert_eq!(u32::from_le_bytes(elf32[36..40].try_into().unwrap()) & 1, 1, "EF_RISCV_RVC on ELF32");
+    let ph32 = u32::from_le_bytes(elf32[28..32].try_into().unwrap()) as usize;
+    let off32 = u32::from_le_bytes(elf32[ph32 + 4..ph32 + 8].try_into().unwrap()) as usize;
+    assert_eq!(u16::from_le_bytes(elf32[off32..off32 + 2].try_into().unwrap()), 0x2019, "c.jal +6");
+    assert_eq!(u16::from_le_bytes(elf32[off32 + 6..off32 + 8].try_into().unwrap()), 0xa011, "c.j +4");
+    assert_eq!(u16::from_le_bytes(elf32[off32 + 10..off32 + 12].try_into().unwrap()), 0xd87d, "c.beqz x8, -10");
+    assert_eq!(u16::from_le_bytes(elf32[off32 + 12..off32 + 14].try_into().unwrap()), 0xfced, "c.bnez x9, -6");
+}
+

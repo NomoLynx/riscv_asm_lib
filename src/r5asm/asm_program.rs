@@ -578,8 +578,10 @@ impl AsmProgram {
                         }
 
                         let (inc_name, inc_type) = Instruction::get_inc_and_inc_type(&name)?;
-                        let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                        r.set_r0_value(inc.get_r0().unwrap());
+                        let mut r = Instruction::new(inc_name, inc_type, inc.inc_extensions_and_type.clone());
+                        if let Some(r0) = inc.get_r0() {
+                            r.set_r0_value(r0);
+                        }
                         if inc.get_r1().is_some() {
                             r.set_r1_value(inc.get_r1().unwrap());
                         }

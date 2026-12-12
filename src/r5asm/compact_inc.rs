@@ -145,6 +145,7 @@ pub fn get_machine_code_from_compact_inc(inc:&Instruction, inc_offset:usize, reg
         }
         OpCode::Caddi4spn => {
             let rd = prime(inc, register(inc, inc.r0_name.as_ref(), regs, false)?)?;
+            stack_base(inc, regs)?;
             f3()? | scatter(immediate(inc, 4, 1020, 4)?, ADDI4SPN_BITS) | (rd << 2) | opcode
         }
         OpCode::Cslli | OpCode::Csrli | OpCode::Csrai => {
