@@ -410,29 +410,103 @@ rv_v_instructions = {
     #inc_name = rv_v_set_vli_incs ~ rd ~ "," ~ rs1 ~ "," ~ vtypei |
     #inc_name = rv_v_set_ivli_incs ~ rd ~ "," ~ integer ~ "," ~ vtypei |
     #inc_name = rv_v_set_vl_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 |
+    #inc_name = rv_v_carry_vv_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ "," ~ v_carry_mask |
+    #inc_name = rv_v_carry_vx_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ "," ~ v_carry_mask |
+    #inc_name = rv_v_carry_vi_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm ~ "," ~ v_carry_mask |
     #inc_name = rv_v_valu_vv_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ ("," ~ option)? |
     #inc_name = rv_v_valu_vx_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ ("," ~ option)? |
     #inc_name = rv_v_valu_vi_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm ~ ("," ~ option)? |
-    #inc_name = rv_v_reduction_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ ("," ~ option)? |
-    #inc_name = rv_v_mask_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 |
-    #inc_name = rv_v_mask_not_incs ~ rd ~ "," ~ rs1 |
-    #inc_name = rv_v_load_incs ~ rd ~ "," ~ "(" ~ rs1 ~ ")" |
-    #inc_name = rv_v_load_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 |
-    #inc_name = rv_v_store_incs ~ rs2 ~ "," ~ "(" ~ rs1 ~ ")" |
-    #inc_name = rv_v_store_incs ~ rs2 ~ "," ~ rs1 ~ "," ~ rd
+    #inc_name = rv_v_unary_2reg_incs ~ rd ~ "," ~ rs1 ~ ("," ~ option)? |
+    #inc_name = rv_v_unary_imm_incs ~ rd ~ "," ~ imm |
+    #inc_name = rv_v_unary_1reg_incs ~ rd ~ ("," ~ option)? |
+    #inc_name = rv_v_mem_2op_incs ~ rd ~ "," ~ "(" ~ rs1 ~ ")" ~ ("," ~ option)? |
+    #inc_name = rv_v_mem_3op_incs ~ rd ~ "," ~ "(" ~ rs1 ~ ")" ~ "," ~ rs2 ~ ("," ~ option)? |
+    #inc_name = rv_v_mem_3op_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2
 }
 
-rv_v_set_vli_incs = { ^"vsetvli" }
-rv_v_set_ivli_incs = { ^"vsetivli" }
-rv_v_set_vl_incs = { ^"vsetvl" }
-rv_v_valu_vv_incs = { (^"vadd.vv" | ^"vsub.vv" | ^"vmul.vv" | ^"vdiv.vv" | ^"vdivu.vv" | ^"vrem.vv" | ^"vremu.vv" | ^"vmin.vv" | ^"vminu.vv" | ^"vmax.vv" | ^"vmaxu.vv" | ^"vand.vv" | ^"vor.vv" | ^"vxor.vv" | ^"vsll.vv" | ^"vsrl.vv" | ^"vsra.vv" | ^"vmseq.vv" | ^"vmslt.vv" | ^"vmsle.vv" | ^"vmsltu.vv" | ^"vmsgtu.vv" | ^"vmerge.vv" | ^"vmv.v.v") }
-rv_v_valu_vx_incs = { (^"vadd.vx" | ^"vsub.vx" | ^"vmul.vx" | ^"vdiv.vx" | ^"vdivu.vx" | ^"vrem.vx" | ^"vremu.vx" | ^"vmin.vx" | ^"vminu.vx" | ^"vmax.vx" | ^"vmaxu.vx" | ^"vand.vx" | ^"vor.vx" | ^"vxor.vx" | ^"vsll.vx" | ^"vsrl.vx" | ^"vsra.vx" | ^"vmseq.vx" | ^"vmslt.vx" | ^"vmsle.vx" | ^"vmsltu.vx" | ^"vmsgtu.vx" | ^"vmerge.vx" | ^"vmv.v.x") }
-rv_v_valu_vi_incs = { (^"vadd.vi" | ^"vand.vi" | ^"vor.vi" | ^"vxor.vi" | ^"vsll.vi" | ^"vsrl.vi" | ^"vsra.vi" | ^"vmseq.vi" | ^"vmslt.vi" | ^"vmsle.vi" | ^"vmsltu.vi" | ^"vmsgtu.vi" | ^"vmerge.vi" | ^"vmv.v.i") }
-rv_v_reduction_incs = { (^"vredsum.vs" | ^"vredmin.vs" | ^"vredmax.vs") }
-rv_v_mask_incs = { (^"vand.mm" | ^"vor.mm" | ^"vxor.mm") }
-rv_v_mask_not_incs = { ^"vnot.m" }
-rv_v_load_incs = { (^"vle8.v" | ^"vle16.v" | ^"vle32.v" | ^"vle64.v" | ^"vl1re8.v" | ^"vl1re16.v" | ^"vl1re32.v" | ^"vl1re64.v" | ^"vlse8.v" | ^"vlse16.v" | ^"vlse32.v" | ^"vlse64.v" | ^"vluxei8.v" | ^"vluxei16.v" | ^"vluxei32.v" | ^"vluxei64.v" | ^"vloxei8.v" | ^"vloxei16.v" | ^"vloxei32.v" | ^"vloxei64.v") }
-rv_v_store_incs = { (^"vse8.v" | ^"vse16.v" | ^"vse32.v" | ^"vse64.v" | ^"vs1r.v" | ^"vsse8.v" | ^"vsse16.v" | ^"vsse32.v" | ^"vsse64.v" | ^"vsuxei8.v" | ^"vsuxei16.v" | ^"vsuxei32.v" | ^"vsuxei64.v" | ^"vsoxei8.v" | ^"vsoxei16.v" | ^"vsoxei32.v" | ^"vsoxei64.v") }
+v_carry_mask = _{ ^"v0" }
+rv_v_set_vli_incs = @{ ^"vsetvli" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_v_set_ivli_incs = @{ ^"vsetivli" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_v_set_vl_incs = @{ ^"vsetvl" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_v_carry_vv_incs = @{ (^"vadc.vvm" | ^"vsbc.vvm" | ^"vmadc.vvm" | ^"vmsbc.vvm" | ^"vmerge.vvm") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_v_carry_vx_incs = @{ (^"vadc.vxm" | ^"vsbc.vxm" | ^"vmadc.vxm" | ^"vmsbc.vxm" | ^"vmerge.vxm") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_v_carry_vi_incs = @{ (^"vadc.vim" | ^"vmadc.vim" | ^"vmerge.vim") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_v_valu_vv_incs = @{
+    (
+        ^"vadd.vv" | ^"vsub.vv" | ^"vminu.vv" | ^"vmin.vv" | ^"vmaxu.vv" | ^"vmax.vv" |
+        ^"vand.vv" | ^"vor.vv" | ^"vxor.vv" | ^"vsll.vv" | ^"vsrl.vv" | ^"vsra.vv" |
+        ^"vdivu.vv" | ^"vdiv.vv" | ^"vremu.vv" | ^"vrem.vv" |
+        ^"vmulhu.vv" | ^"vmulhsu.vv" | ^"vmulh.vv" | ^"vmul.vv" |
+        ^"vmadd.vv" | ^"vnmsub.vv" | ^"vmacc.vv" | ^"vnmsac.vv" |
+        ^"vmseq.vv" | ^"vmsne.vv" | ^"vmsltu.vv" | ^"vmslt.vv" | ^"vmsleu.vv" | ^"vmsle.vv" |
+        ^"vmadc.vv" | ^"vmsbc.vv" |
+        ^"vsaddu.vv" | ^"vsadd.vv" | ^"vssubu.vv" | ^"vssub.vv" |
+        ^"vaaddu.vv" | ^"vaadd.vv" | ^"vasubu.vv" | ^"vasub.vv" |
+        ^"vsmul.vv" | ^"vssrl.vv" | ^"vssra.vv" |
+        ^"vrgatherei16.vv" | ^"vrgather.vv" |
+        ^"vredsum.vs" | ^"vredand.vs" | ^"vredor.vs" | ^"vredxor.vs" |
+        ^"vredminu.vs" | ^"vredmin.vs" | ^"vredmaxu.vs" | ^"vredmax.vs" |
+        ^"vmandn.mm" | ^"vmand.mm" | ^"vmorn.mm" | ^"vmor.mm" |
+        ^"vmxnor.mm" | ^"vmxor.mm" | ^"vmnand.mm" | ^"vmnor.mm" |
+        ^"vand.mm" | ^"vor.mm" | ^"vxor.mm" |
+        ^"vcompress.vm"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_v_valu_vx_incs = @{
+    (
+        ^"vadd.vx" | ^"vsub.vx" | ^"vrsub.vx" | ^"vminu.vx" | ^"vmin.vx" | ^"vmaxu.vx" | ^"vmax.vx" |
+        ^"vand.vx" | ^"vor.vx" | ^"vxor.vx" | ^"vsll.vx" | ^"vsrl.vx" | ^"vsra.vx" |
+        ^"vdivu.vx" | ^"vdiv.vx" | ^"vremu.vx" | ^"vrem.vx" |
+        ^"vmulhu.vx" | ^"vmulhsu.vx" | ^"vmulh.vx" | ^"vmul.vx" |
+        ^"vmadd.vx" | ^"vnmsub.vx" | ^"vmacc.vx" | ^"vnmsac.vx" |
+        ^"vmseq.vx" | ^"vmsne.vx" | ^"vmsltu.vx" | ^"vmslt.vx" |
+        ^"vmsleu.vx" | ^"vmsle.vx" | ^"vmsgtu.vx" | ^"vmsgt.vx" |
+        ^"vmadc.vx" | ^"vmsbc.vx" |
+        ^"vsaddu.vx" | ^"vsadd.vx" | ^"vssubu.vx" | ^"vssub.vx" |
+        ^"vaaddu.vx" | ^"vaadd.vx" | ^"vasubu.vx" | ^"vasub.vx" |
+        ^"vsmul.vx" | ^"vssrl.vx" | ^"vssra.vx" |
+        ^"vrgather.vx" | ^"vslide1up.vx" | ^"vslide1down.vx" | ^"vslideup.vx" | ^"vslidedown.vx"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_v_valu_vi_incs = @{
+    (
+        ^"vadd.vi" | ^"vrsub.vi" | ^"vand.vi" | ^"vor.vi" | ^"vxor.vi" |
+        ^"vsll.vi" | ^"vsrl.vi" | ^"vsra.vi" |
+        ^"vmseq.vi" | ^"vmsne.vi" | ^"vmsleu.vi" | ^"vmsle.vi" | ^"vmsgtu.vi" | ^"vmsgt.vi" |
+        ^"vmadc.vi" | ^"vsaddu.vi" | ^"vsadd.vi" | ^"vssrl.vi" | ^"vssra.vi" |
+        ^"vrgather.vi" | ^"vslideup.vi" | ^"vslidedown.vi"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_v_unary_2reg_incs = @{
+    (
+        ^"vmv.v.v" | ^"vmv.v.x" | ^"vmv.x.s" | ^"vmv.s.x" |
+        ^"vmv1r.v" | ^"vmv2r.v" | ^"vmv4r.v" | ^"vmv8r.v" |
+        ^"vcpop.m" | ^"vfirst.m" | ^"vmsbf.m" | ^"vmsof.m" | ^"vmsif.m" | ^"viota.m" |
+        ^"vmnot.m" | ^"vnot.m"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_v_unary_imm_incs = @{ ^"vmv.v.i" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_v_unary_1reg_incs = @{ ^"vid.v" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+v_mem_eew = _{ ^"64" | ^"32" | ^"16" | ^"8" }
+v_seg_nf = _{ '2'..'8' }
+v_whole_nf = _{ "1" | "2" | "4" | "8" }
+rv_v_mem_2op_incs = @{
+    (
+        (^"vlseg" | ^"vsseg") ~ v_seg_nf ~ ^"e" ~ v_mem_eew ~ ^".v" |
+        (^"vle" | ^"vse") ~ v_mem_eew ~ ^".v" |
+        ^"vl" ~ v_whole_nf ~ ^"re" ~ v_mem_eew ~ ^".v" |
+        ^"vs" ~ v_whole_nf ~ ^"r.v" |
+        ^"vlm.v" | ^"vsm.v"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_v_mem_3op_incs = @{
+    (
+        (^"vlsseg" | ^"vssseg") ~ v_seg_nf ~ ^"e" ~ v_mem_eew ~ ^".v" |
+        (^"vluxseg" | ^"vloxseg" | ^"vsuxseg" | ^"vsoxseg") ~ v_seg_nf ~ ^"ei" ~ v_mem_eew ~ ^".v" |
+        (^"vlse" | ^"vsse") ~ v_mem_eew ~ ^".v" |
+        (^"vluxei" | ^"vloxei" | ^"vsuxei" | ^"vsoxei") ~ v_mem_eew ~ ^".v"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
 vtypei = { v_sew ~ "," ~ v_lmul ~ ("," ~ v_tail_policy ~ "," ~ v_mask_policy)? }
 v_sew = _{ ^"e8" | ^"e16" | ^"e32" | ^"e64" | ^"e128" | ^"e256" | ^"e512" | ^"e1024" }
 v_lmul = _{ ^"mf8" | ^"mf4" | ^"mf2" | ^"m1" | ^"m2" | ^"m4" | ^"m8" }
@@ -571,6 +645,7 @@ csr = @{
         ^"mcountinhibit" |
         (^"mhpmevent3" ~ ('0'..'1')) | (^"mhpmevent" ~ ('1'..'2') ~ ('0'..'9')) | (^"mhpmevent" ~ ('3'..'9')) |             //machine counter setup
         ^"tselect" | (^"tdata" ~ ('1'..'3')) |                                  //debug / trace 
+        ^"vlenb" | ^"vtype" | ^"vstart" | ^"vxsat" | ^"vxrm" | ^"vcsr" | ^"vl" | //vector CSRs
         ^"dcsr" | ^"dpc" | (^"dscratch" ~ ('0'..'1')) |                         //debug mode
         ^"sstatus" | ^"sedeleg" | ^"sideleg" | ^"sie" | ^"stvec" | ^"scounteren" |           //supervisor trap setup
         ^"sscratch" | ^"sepc" | ^"scause" | ^"stval" | ^"sip" |                 //supervisor trap handling

@@ -412,6 +412,14 @@ impl Register {
         from_abi.insert("TIMEH", 0xc81);
         from_abi.insert("INSTRETH", 0xc82);
 
+        from_abi.insert("VSTART", 0x008);
+        from_abi.insert("VXSAT", 0x009);
+        from_abi.insert("VXRM", 0x00A);
+        from_abi.insert("VCSR", 0x00F);
+        from_abi.insert("VL", 0xC20);
+        from_abi.insert("VTYPE", 0xC21);
+        from_abi.insert("VLENB", 0xC22);
+
         from_abi.insert("MVENDORID", 0xF11);
         from_abi.insert("MARCHID", 0xF12);
         from_abi.insert("MIMPID", 0xF13);
