@@ -842,8 +842,13 @@ vsoxei32.v v12, x13, x14\n";
     fn test_rvv_vector_sample_files_build() {
         set_test_cwd_for_r5asm_data();
 
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../test_data/test_r5asm");
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let candidate = manifest_dir.join("../test_code_data/test_r5asm");
+        let base = if candidate.is_dir() {
+            candidate
+        } else {
+            manifest_dir.join("../test_data/test_r5asm")
+        };
         let cases = [
             "vector_divrem_ops.s",
             "vector_general.s",
