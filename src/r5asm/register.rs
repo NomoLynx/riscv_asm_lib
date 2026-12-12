@@ -181,6 +181,7 @@ impl Register {
         from_abi.insert("FFLAGS", 0x001);
         from_abi.insert("FRM", 0x002);
         from_abi.insert("FCSR", 0x003);
+        from_abi.insert("JVT", 0x017);
 
         from_abi.insert("SSTATUS", 0x100);
         from_abi.insert("SEDELEG", 0x102);

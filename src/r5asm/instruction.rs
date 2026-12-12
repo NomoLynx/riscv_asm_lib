@@ -110,6 +110,7 @@ pub struct Instruction {
     pub(super) operations : EmitOperation,
     pub(super) label_virtual_address : u32,   // this field be store imm or offset, it consolidate the value for machine code based on inc type
     pub(super) source_ranges: InstructionSourceRanges,
+    pub(super) zc_target_bytes: Option<u8>,
 
     pub (super) is_generate : bool,
     external_symbol : ExternalSymbol,
@@ -644,6 +645,11 @@ impl Instruction {
 
         let mut instructions = match inner_rule {
             Rule::basic_instructions => {
+                if extention_type == BasicInstructionExtensions::RvZcInstructions {
+                    let mut instruction = super::zc_instructions::parse(&extension_inc, *config.get_build_target())?;
+                    instruction.source_ranges.name = inc_name_location;
+                    return Ok(vec![instruction]);
+                }
                 let rules = extension_inc.into_inner().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
                 if extention_type == BasicInstructionExtensions::RvPrivilegedInstructions {
                     match rules.as_slice() {
@@ -1904,6 +1910,7 @@ impl Instruction {
             operations : EmitOperation::None,
             label_virtual_address : 0,
             source_ranges: InstructionSourceRanges::default(),
+            zc_target_bytes: None,
             is_generate : true,
             external_symbol : String::new(),
         }
@@ -2370,7 +2377,10 @@ impl Instruction {
     }
 
     pub fn get_instruction_size(&self) -> Result<usize, AsmError> {
-        if self.is_pseodu_inc() {
+        if self.inc_extensions_and_type == BasicInstructionExtensions::RvZcInstructions {
+            Ok(2)
+        }
+        else if self.is_pseodu_inc() {
             Ok(4 * 2)   //  return as 2 instruction size
         }
         else if self.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
@@ -3009,6 +3019,20 @@ impl fmt::Debug for Instruction {
 
 impl GenerateCode for Instruction {
     fn generate_code_string(&self) -> String {
+        if self.inc_extensions_and_type == BasicInstructionExtensions::RvZcInstructions {
+            if let Some(list) = self.option.as_ref() {
+                return format!("{} {}, {}", self.name, list, self.get_imm().unwrap().get_value().unwrap());
+            }
+            if matches!(self.name.as_str(), "c.lbu" | "c.lhu" | "c.lh" | "c.sb" | "c.sh") {
+                return format!(
+                    "{} {}, {}({})",
+                    self.name,
+                    self.r0_name.as_deref().unwrap_or(""),
+                    self.get_imm().unwrap().get_value().unwrap(),
+                    self.r1_name.as_deref().unwrap_or("")
+                );
+            }
+        }
         let mut code = format!("{} ", self.name);
 
         let is_vector = self.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions;
@@ -3088,6 +3112,7 @@ impl std::hash::Hash for Instruction {
         self.imm.hash(state);
         self.rel_fun.hash(state);
         self.option.hash(state);
+        self.zc_target_bytes.hash(state);
     }
 }
 

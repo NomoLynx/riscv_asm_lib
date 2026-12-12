@@ -127,6 +127,7 @@ end_directive = { ".end" }
 // ⁂ R5 supported instructions
 instruction = { basic_instructions | pseudoinstructions }
 basic_instructions = { 
+    rv_zc_instructions |        //Zc code-size reduction (Zcb, Zcmp, Zcmt)
     rv_k_crypto_instructions |  //K crypto extensions (supported subset)
     rv_zbb_instructions |       //Zbb extension
     rv_zbs_instructions |       //Zbs extension
@@ -194,6 +195,21 @@ fence_iorw = @{
 }
 base_integer_instructions_system_call_incs = { ^"scall" | ^"sbreak" }
 base_integer_instructions_counters_incs = { (^"rdcycleh" | ^"rdcycle" | ^"rdtimeh" | ^"rdtime" | ^"rdinstreth" | ^"rdinstret") }
+
+rv_zc_instructions = {
+    #inc_name = rv_zc_memory ~ rd ~ "," ~ integer ~ "(" ~ rs1 ~ ")" |
+    #inc_name = rv_zc_unary ~ rd |
+    #inc_name = rv_zc_binary ~ rd ~ "," ~ rs1 |
+    #inc_name = rv_zc_stack ~ zc_register_list ~ "," ~ integer |
+    #inc_name = rv_zc_jump ~ integer
+}
+rv_zc_memory = @{ (^"c.lbu" | ^"c.lhu" | ^"c.lh" | ^"c.sb" | ^"c.sh") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zc_unary = @{ (^"c.zext.b" | ^"c.sext.b" | ^"c.zext.h" | ^"c.sext.h" | ^"c.zext.w" | ^"c.not") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zc_binary = @{ (^"c.mul" | ^"cm.mvsa01" | ^"cm.mva01s") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zc_stack = @{ (^"cm.popretz" | ^"cm.popret" | ^"cm.push" | ^"cm.pop") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zc_jump = @{ (^"cm.jalt" | ^"cm.jt") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+zc_register_list = { "{" ~ zc_register_range ~ ("," ~ zc_register_range)* ~ "}" }
+zc_register_range = { registers ~ ("-" ~ registers)? }
 
 rvc_instructions = {
     #inc_name = rvc_instructions_load_imm_incs ~ rd ~ "," ~ imm ~ "(" ~ rs1 ~ ")" |
@@ -575,7 +591,7 @@ csr = @{
         ^"sstatus" | ^"sedeleg" | ^"sideleg" | ^"sie" | ^"stvec" | ^"scounteren" |           //supervisor trap setup
         ^"sscratch" | ^"sepc" | ^"scause" | ^"stval" | ^"sip" |                 //supervisor trap handling
         ^"satp" |                                                               //supervisor protection 
-        ^"fflags" | ^"frm" | ^"fcsr" |
+        ^"fflags" | ^"frm" | ^"fcsr" | ^"jvt" |
         ^"cycleh" | ^"timeh" | ^"instreth" | ^"cycle" | ^"time" | ^"instret"    //counters and timers
     ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
 }

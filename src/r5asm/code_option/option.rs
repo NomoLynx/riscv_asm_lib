@@ -12,6 +12,7 @@ pub struct CodeOption {
     ever_enabled: ExtSet,   // for .riscv.attributes at the end
     relax: bool,
     pic: bool,
+    zcmt_text_words: bool,
     operation: Option<OptionOperation>,
 }
 
@@ -19,12 +20,23 @@ impl CodeOption {
     /// Apply one "+zba" / "-v" token. Does not recompute `effective`.
     pub fn apply_arch_ext(&mut self, tok: &str) {
         let add = tok.starts_with('+');
-        let ext = Ext::from_name(&tok[1..]).expect("grammar guarantees a valid name");
+        let name = tok[1..].to_ascii_lowercase();
+        let ext = Ext::from_name(&name).expect("grammar guarantees a valid name");
         if add {
             self.explicit.insert(ext);
+            if ext == Ext::Zcmt {
+                self.zcmt_text_words = true;
+            }
         } else {
             self.explicit.remove(ext);
+            if ext == Ext::Zcmt {
+                self.zcmt_text_words = false;
+            }
         }
+    }
+
+    pub fn has_zcmt_text_words(&self) -> bool {
+        self.zcmt_text_words
     }
 
     pub fn recompute(&mut self, xlen: u8) {
@@ -71,6 +83,7 @@ impl CodeOption {
             ever_enabled: ExtSet::default(),
             relax: false,
             pic: false,
+            zcmt_text_words: false,
             operation: None,
         }
     }
@@ -98,6 +111,7 @@ impl Add for CodeOption {
         result.ever_enabled.union(&other.ever_enabled);
         result.relax |= other.relax;
         result.pic |= other.pic;
+        result.zcmt_text_words |= other.zcmt_text_words;
         result.operation = other.operation;
         result
     }

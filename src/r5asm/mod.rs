@@ -10,6 +10,9 @@ pub mod basic_instruction_extensions;
 pub mod register;
 pub mod directive;
 mod compact_inc;
+mod zc_instructions;
+#[cfg(test)]
+mod zc_regression_tests;
 #[cfg(test)]
 mod compact_regression_tests;
 #[cfg(test)]
