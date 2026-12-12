@@ -592,22 +592,38 @@ impl Instruction {
         let extension_inc = inner.into_inner().nth(0).unwrap();
         let inc_name = Self::get_inc(&extension_inc)?;
         let lower_name = inc_name.to_ascii_lowercase();
-        let rv32_only = matches!(lower_name.as_str(), "zip" | "unzip");
-        let rv64_only = matches!(
-            lower_name.as_str(),
-            "packw"
-                | "add.uw"
-                | "sh1add.uw"
-                | "sh2add.uw"
-                | "sh3add.uw"
-                | "slli.uw"
-                | "clzw"
-                | "ctzw"
-                | "cpopw"
-                | "rolw"
-                | "rorw"
-                | "roriw"
-        );
+        let rv32_only = lower_name.starts_with("aes32")
+            || matches!(
+                lower_name.as_str(),
+                "zip"
+                    | "unzip"
+                    | "sha512sig0h"
+                    | "sha512sig0l"
+                    | "sha512sig1h"
+                    | "sha512sig1l"
+                    | "sha512sum0r"
+                    | "sha512sum1r"
+            );
+        let rv64_only = lower_name.starts_with("aes64")
+            || matches!(
+                lower_name.as_str(),
+                "packw"
+                    | "sha512sig0"
+                    | "sha512sig1"
+                    | "sha512sum0"
+                    | "sha512sum1"
+                    | "add.uw"
+                    | "sh1add.uw"
+                    | "sh2add.uw"
+                    | "sh3add.uw"
+                    | "slli.uw"
+                    | "clzw"
+                    | "ctzw"
+                    | "cpopw"
+                    | "rolw"
+                    | "rorw"
+                    | "roriw"
+            );
         if (rv32_only && *config.get_build_target() != 4)
             || (rv64_only && *config.get_build_target() != 8)
         {
@@ -652,6 +668,18 @@ impl Instruction {
                     }
                 } else {
                 match rules.as_slice() {
+                    [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2), (Rule::integer, bs)] => {
+                        let selector = pair_to_i64(bs)?;
+                        if !(0..=3).contains(&selector) {
+                            return Err(AsmError::GeneralError(
+                                (file!(), line!()).into(),
+                                format!("{inc_name} byte selector must be in [0,3], got {selector}"),
+                            ));
+                        }
+                        let mut r = Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2);
+                        r.set_imm_from_pair(bs);
+                        Ok(vec![r])
+                    }
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::vtypei, p2)] => {
                         let mut r = Self::new_r0_r1(inc_name, inc_type, extention_type, p, p1);
                         r.set_option(p2);
@@ -884,6 +912,18 @@ impl Instruction {
             Rule::rv_k_crypto_instructions => {
                 let rules = extension_inc.into_inner().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
                 match rules.as_slice() {
+                    [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2), (Rule::integer, bs)] => {
+                        let selector = pair_to_i64(bs)?;
+                        if !(0..=3).contains(&selector) {
+                            return Err(AsmError::GeneralError(
+                                (file!(), line!()).into(),
+                                format!("{inc_name} byte selector must be in [0,3], got {selector}"),
+                            ));
+                        }
+                        let mut r = Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2);
+                        r.set_imm_from_pair(bs);
+                        Ok(vec![r])
+                    }
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2)] =>
                         Ok([Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
                     [_, (Rule::registers, p), (Rule::registers, p1)] => {

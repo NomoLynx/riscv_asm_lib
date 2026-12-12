@@ -1544,7 +1544,23 @@ impl AsmProgram {
                 let funct3 = if let Some(n) = inc.get_option_value_str() { n } 
                                      else { op_code.get_funct3_str()? };
                 let funct7: String;
-                if inc.has_reg(InstructionRegisterName::Rs3) {  //if Rs3 present, the Rs3 will be placed in the funct7 place
+                if matches!(
+                    inc.get_name().to_ascii_lowercase().as_str(),
+                    "aes32esi" | "aes32esmi" | "aes32dsi" | "aes32dsmi" | "sm4ed" | "sm4ks"
+                ) {
+                    let selector = inc
+                        .get_imm_value_from_imm_string()
+                        .filter(|value| (0..=3).contains(value))
+                        .ok_or(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            "Missing or invalid crypto byte selector".to_string(),
+                        ))? as u32;
+                    let base = op_code.get_funct7().ok_or(AsmError::NoFound(
+                        (file!(), line!()).into(),
+                        "Missing crypto opcode bits".to_string(),
+                    ))? as u32;
+                    funct7 = format!("{:07b}", base | (selector << 5));
+                } else if inc.has_reg(InstructionRegisterName::Rs3) {  //if Rs3 present, the Rs3 will be placed in the funct7 place
                     let reg_id = regs.get_register_value(inc.r3_name.as_ref())? as u32;
                     let Some(value) = op_code.get_funct7() else {
                         return Err(AsmError::NoFound((file!(), line!()).into(), format!("cannot find funct7 from {op_code:?} when there is R3 present")))

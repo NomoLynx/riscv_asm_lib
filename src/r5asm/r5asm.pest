@@ -294,15 +294,19 @@ rv_zbb_w_shift_imm_incs = { ^"roriw" }
 rv_zbb_w_unary_incs = { (^"clzw" | ^"ctzw" | ^"cpopw") }
 
 rv_k_crypto_instructions = {
+    #inc_name = rv_k_crypto_byte_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ "," ~ integer |
     #inc_name = rv_k_crypto_reg_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 |
     #inc_name = rv_k_crypto_unary_incs ~ rd ~ "," ~ rs1 |
     #inc_name = rv_k_crypto_rnum_incs ~ rd ~ "," ~ rs1 ~ "," ~ integer
 }
 
+rv_k_crypto_byte_incs = { ^"aes32dsmi" | ^"aes32dsi" | ^"aes32esmi" | ^"aes32esi" | ^"sm4ed" | ^"sm4ks" }
+
 rv_k_crypto_reg_incs = {
     (^"packh" | ^"packw" | ^"pack" |
      ^"xperm4" | ^"xperm8" |
-     ^"aes64dsm" | ^"aes64ds" | ^"aes64esm" | ^"aes64es" | ^"aes64ks2")
+     ^"aes64dsm" | ^"aes64ds" | ^"aes64esm" | ^"aes64es" | ^"aes64ks2" |
+     ^"sha512sig0h" | ^"sha512sig0l" | ^"sha512sig1h" | ^"sha512sig1l" | ^"sha512sum0r" | ^"sha512sum1r")
 }
 
 rv_k_crypto_unary_incs = {
