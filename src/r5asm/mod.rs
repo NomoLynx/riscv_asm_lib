@@ -14,6 +14,8 @@ mod compact_inc;
 mod compact_regression_tests;
 #[cfg(test)]
 mod bitmanip_regression_tests;
+#[cfg(test)]
+mod crypto_regression_tests;
 pub mod code_gen_config;
 pub mod asm_solution;
 pub mod assembler;
