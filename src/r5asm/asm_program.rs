@@ -439,6 +439,7 @@ impl AsmProgram {
                                 BasicInstructionExtensions::RvZcInstructions
                                     | BasicInstructionExtensions::RvVInstructions
                                     | BasicInstructionExtensions::RvZfaInstructions
+                                    | BasicInstructionExtensions::RvHintsMopInstructions
                             )
                                 && n.get_op_code()? == OpCode::Addi
                                 && n.imm_to_u32()? == 0
@@ -1060,6 +1061,13 @@ impl AsmProgram {
                 {
                     continue;
                 }
+                if inc.inc_extensions_and_type == BasicInstructionExtensions::RvHintsMopInstructions {
+                    if super::hints_mop_instructions::is_compressed(inc) {
+                        elf_file.header.set_e_flags(elf_file.header.get_e_flags() | 1);
+                        break;
+                    }
+                    continue;
+                }
                 if inc.inc_extensions_and_type == BasicInstructionExtensions::RvZcInstructions
                     || inc.get_op_code()?.is_compact_inc()
                 {
@@ -1461,6 +1469,9 @@ impl AsmProgram {
         }
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvZfaInstructions {
             return super::zfa_instructions::emit(inc, inc_offset);
+        }
+        if inc.inc_extensions_and_type == BasicInstructionExtensions::RvHintsMopInstructions {
+            return super::hints_mop_instructions::emit(inc, inc_offset);
         }
 
         // debug_string(format!("Generate binary for {inc:?} @ 0x{:x}", item.offset));
