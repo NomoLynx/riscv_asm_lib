@@ -48,7 +48,23 @@ fn parse_xreg(inc: &Instruction, regs: &Register, slot: usize) -> Result<u32, As
         .ok_or_else(|| invalid(format!("invalid integer register '{raw}' in '{}'", inc.get_name())))
 }
 
-fn parse_imm_range(inc: &Instruction, name: &str, low: i64, high: i64) -> Result<u32, AsmError> {
+fn parse_freg(inc: &Instruction, regs: &Register, slot: usize) -> Result<u32, AsmError> {
+    let raw = raw_reg_name(inc, slot)?;
+    let lower = raw.to_ascii_lowercase();
+    if !lower.starts_with('f') || lower == "fp" {
+        return Err(invalid(format!(
+            "expected floating-point register in '{}', got '{raw}'",
+            inc.get_name()
+        )));
+    }
+    let val = regs.get_register_value(Some(&raw.to_string()))?;
+    u32::try_from(val)
+        .ok()
+        .filter(|v| *v < 32)
+        .ok_or_else(|| invalid(format!("invalid floating-point register '{raw}' in '{}'", inc.get_name())))
+}
+
+fn parse_raw_imm_range(inc: &Instruction, name: &str, low: i64, high: i64) -> Result<i64, AsmError> {
     let imm = inc
         .get_imm_value_from_imm_string()
         .map(i64::from)
@@ -58,6 +74,11 @@ fn parse_imm_range(inc: &Instruction, name: &str, low: i64, high: i64) -> Result
             "immediate for '{name}' must be in [{low},{high}], got {imm}"
         )));
     }
+    Ok(imm)
+}
+
+fn parse_imm_range(inc: &Instruction, name: &str, low: i64, high: i64) -> Result<u32, AsmError> {
+    let imm = parse_raw_imm_range(inc, name, low, high)?;
     Ok((imm as u32) & 0x1f)
 }
 
@@ -90,6 +111,10 @@ fn to_machine_code(vector_inc: VectorInc, offset: usize) -> MachineCode {
 
 fn encode_arith(funct6: u32, vm: u32, vs2: u32, vs1: u32, funct3: u32, vd: u32) -> u32 {
     (funct6 << 26) | (vm << 25) | (vs2 << 20) | (vs1 << 15) | (funct3 << 12) | (vd << 7) | 0x57
+}
+
+fn encode_op_p(funct6: u32, vs2: u32, vs1: u32, vd: u32) -> u32 {
+    (funct6 << 26) | (1 << 25) | (vs2 << 20) | (vs1 << 15) | (2 << 12) | (vd << 7) | 0x77
 }
 
 fn eew_code(eew_str: &str) -> Option<u32> {
@@ -215,6 +240,7 @@ fn opiv_funct6(op: &str) -> Option<(u32, bool, bool)> {
     // Returns (funct6, allow_v0t_mask, is_mask_dest)
     match op {
         "vadd" => Some((0x00, true, false)),
+        "vandn" => Some((0x01, true, false)),
         "vsub" => Some((0x02, true, false)),
         "vrsub" => Some((0x03, true, false)),
         "vminu" => Some((0x04, true, false)),
@@ -230,6 +256,8 @@ fn opiv_funct6(op: &str) -> Option<(u32, bool, bool)> {
         "vslidedown" => Some((0x0F, true, false)),
         "vmadc" => Some((0x11, false, true)),
         "vmsbc" => Some((0x13, false, true)),
+        "vror" => Some((0x14, true, false)),
+        "vrol" => Some((0x15, true, false)),
         "vmseq" => Some((0x18, true, true)),
         "vmsne" => Some((0x19, true, true)),
         "vmsltu" => Some((0x1A, true, true)),
@@ -248,6 +276,7 @@ fn opiv_funct6(op: &str) -> Option<(u32, bool, bool)> {
         "vsra" => Some((0x29, true, false)),
         "vssrl" => Some((0x2A, true, false)),
         "vssra" => Some((0x2B, true, false)),
+        "vwsll" => Some((0x35, true, false)),
         _ => None,
     }
 }
@@ -259,6 +288,8 @@ fn opmv_funct6(op: &str) -> Option<(u32, bool)> {
         "vaadd" => Some((0x09, false)),
         "vasubu" => Some((0x0A, false)),
         "vasub" => Some((0x0B, false)),
+        "vclmul" => Some((0x0C, false)),
+        "vclmulh" => Some((0x0D, false)),
         "vslide1up" => Some((0x0E, false)),
         "vslide1down" => Some((0x0F, false)),
         "vdivu" => Some((0x20, false)),
@@ -390,6 +421,125 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             let vs1 = parse_vreg(inc, regs, 2, false)?;
             return Ok(vec![MachineCode::new(encode_arith(0x17, vm, vs2, vs1, 2, vd), offset)]);
         }
+        // Chapter 24 Vector BF16 (Zvfbfmin / Zvfbfwma)
+        "vfncvtbf16.f.f.w" | "vfwcvtbf16.f.f.v" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid(format!("masked '{name}' cannot write v0")));
+            }
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            if vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
+            }
+            let selector = if name == "vfncvtbf16.f.f.w" { 29 } else { 13 };
+            return Ok(vec![MachineCode::new(encode_arith(0x12, vm, vs2, selector, 1, vd), offset)]);
+        }
+        "vfwmaccbf16.vv" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid("masked 'vfwmaccbf16.vv' cannot write v0"));
+            }
+            let vs1 = parse_vreg(inc, regs, 1, false)?;
+            let vs2 = parse_vreg(inc, regs, 2, false)?;
+            if vd == vs1 || vd == vs2 {
+                return Err(invalid("'vfwmaccbf16.vv' forbids vd overlapping vs1 or vs2"));
+            }
+            return Ok(vec![MachineCode::new(encode_arith(0x3B, vm, vs2, vs1, 1, vd), offset)]);
+        }
+        "vfwmaccbf16.vf" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid("masked 'vfwmaccbf16.vf' cannot write v0"));
+            }
+            let rs1 = parse_freg(inc, regs, 1)?;
+            let vs2 = parse_vreg(inc, regs, 2, false)?;
+            if vd == vs2 {
+                return Err(invalid("'vfwmaccbf16.vf' forbids vd overlapping vs2"));
+            }
+            return Ok(vec![MachineCode::new(encode_arith(0x3B, vm, vs2, rs1, 5, vd), offset)]);
+        }
+        // Chapter 32 Zvbb unary .v operations (OPMVV funct6 = 0x12, funct3 = 2)
+        "vbrev8.v" | "vrev8.v" | "vbrev.v" | "vclz.v" | "vctz.v" | "vcpop.v" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid(format!("masked '{name}' cannot write v0")));
+            }
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            let selector = match name.as_str() {
+                "vbrev8.v" => 8,
+                "vrev8.v" => 9,
+                "vbrev.v" => 10,
+                "vclz.v" => 12,
+                "vctz.v" => 13,
+                "vcpop.v" => 14,
+                _ => unreachable!(),
+            };
+            return Ok(vec![MachineCode::new(encode_arith(0x12, vm, vs2, selector, 2, vd), offset)]);
+        }
+        // Chapter 32 Vector Crypto element-group 2-reg forms (OP-P opcode 0x77, unmasked vm = 1)
+        "vaesdm.vv" | "vaesdm.vs" | "vaesdf.vv" | "vaesdf.vs" | "vaesem.vv" | "vaesem.vs"
+        | "vaesef.vv" | "vaesef.vs" | "vaesz.vs" | "vgmul.vv" | "vsm4r.vv" | "vsm4r.vs" => {
+            parse_vm_bit(inc, &name, false)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            let is_vs = name.ends_with(".vs");
+            if is_vs && vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
+            }
+            let funct6 = if is_vs { 0x29 } else { 0x28 };
+            let selector = match base {
+                "vaesdm" => 0,
+                "vaesdf" => 1,
+                "vaesem" => 2,
+                "vaesef" => 3,
+                "vaesz" => 7,
+                "vsm4r" => 16,
+                "vgmul" => 17,
+                _ => unreachable!(),
+            };
+            return Ok(vec![MachineCode::new(encode_op_p(funct6, vs2, selector, vd), offset)]);
+        }
+        // Chapter 32 Vector Crypto element-group 3-reg forms (OP-P opcode 0x77, unmasked vm = 1)
+        "vsm3me.vv" | "vghsh.vv" | "vsha2ms.vv" | "vsha2ch.vv" | "vsha2cl.vv" => {
+            parse_vm_bit(inc, &name, false)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            let vs1 = parse_vreg(inc, regs, 2, false)?;
+            if name != "vghsh.vv" && (vd == vs2 || vd == vs1) {
+                return Err(invalid(format!("'{name}' forbids vd overlapping vs1 or vs2")));
+            }
+            let funct6 = match name.as_str() {
+                "vsm3me.vv" => 0x20,
+                "vghsh.vv" => 0x2C,
+                "vsha2ms.vv" => 0x2D,
+                "vsha2ch.vv" => 0x2E,
+                "vsha2cl.vv" => 0x2F,
+                _ => unreachable!(),
+            };
+            return Ok(vec![MachineCode::new(encode_op_p(funct6, vs2, vs1, vd), offset)]);
+        }
+        // Chapter 32 Vector Crypto element-group .vi forms (OP-P opcode 0x77, unmasked vm = 1, uimm5)
+        "vsm4k.vi" | "vaeskf1.vi" | "vaeskf2.vi" | "vsm3c.vi" => {
+            parse_vm_bit(inc, &name, false)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            if matches!(name.as_str(), "vaeskf2.vi" | "vsm3c.vi") && vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
+            }
+            let uimm5 = parse_imm_range(inc, &name, 0, 31)?;
+            let funct6 = match name.as_str() {
+                "vsm4k.vi" => 0x21,
+                "vaeskf1.vi" => 0x22,
+                "vaeskf2.vi" => 0x2A,
+                "vsm3c.vi" => 0x2B,
+                _ => unreachable!(),
+            };
+            return Ok(vec![MachineCode::new(encode_op_p(funct6, vs2, uimm5, vd), offset)]);
+        }
         _ => {}
     }
 
@@ -497,6 +647,9 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             }
             let vs2 = parse_vreg(inc, regs, 1, false)?;
             let vs1 = parse_vreg(inc, regs, 2, false)?;
+            if op == "vwsll" && (vd == vs2 || vd == vs1) {
+                return Err(invalid("'vwsll.vv' forbids vd overlapping vs1 or vs2"));
+            }
             return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, 0, vd), offset)]);
         }
         if let Some((funct6, is_macc)) = opmv_funct6(op) {
@@ -522,6 +675,9 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
                 return Err(invalid(format!("masked '{name}' cannot write v0")));
             }
             let vs2 = parse_vreg(inc, regs, 1, false)?;
+            if op == "vwsll" && vd == vs2 {
+                return Err(invalid("'vwsll.vx' forbids identical vd and vs2"));
+            }
             let rs1 = parse_xreg(inc, regs, 2)?;
             return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, rs1, 4, vd), offset)]);
         }
@@ -541,6 +697,17 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
     }
 
     if let Some(op) = name.strip_suffix(".vi") {
+        if op == "vror" {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid("masked 'vror.vi' cannot write v0"));
+            }
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            let uimm6 = parse_raw_imm_range(inc, &name, 0, 63)? as u32;
+            let funct6 = 0x14 | ((uimm6 >> 5) & 1);
+            return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, uimm6 & 0x1f, 3, vd), offset)]);
+        }
         if let Some((funct6, allow_mask, is_mask_dest)) = opiv_funct6(op) {
             let vm = parse_vm_bit(inc, &name, allow_mask)?;
             let vd = parse_vreg(inc, regs, 0, false)?;
@@ -548,9 +715,12 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
                 return Err(invalid(format!("masked '{name}' cannot write v0")));
             }
             let vs2 = parse_vreg(inc, regs, 1, false)?;
+            if op == "vwsll" && vd == vs2 {
+                return Err(invalid("'vwsll.vi' forbids identical vd and vs2"));
+            }
             let unsigned_imm = matches!(
                 op,
-                "vsll" | "vsrl" | "vsra" | "vssrl" | "vssra" | "vrgather" | "vslideup" | "vslidedown"
+                "vsll" | "vsrl" | "vsra" | "vssrl" | "vssra" | "vwsll" | "vrgather" | "vslideup" | "vslidedown"
             );
             let imm5 = if unsigned_imm {
                 parse_imm_range(inc, &name, 0, 31)?

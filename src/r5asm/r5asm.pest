@@ -460,10 +460,14 @@ rv_v_carry_vi_incs = @{ (^"vadc.vim" | ^"vmadc.vim" | ^"vmerge.vim") ~ !(ASCII_A
 rv_v_valu_vv_incs = @{
     (
         ^"vadd.vv" | ^"vsub.vv" | ^"vminu.vv" | ^"vmin.vv" | ^"vmaxu.vv" | ^"vmax.vv" |
-        ^"vand.vv" | ^"vor.vv" | ^"vxor.vv" | ^"vsll.vv" | ^"vsrl.vv" | ^"vsra.vv" |
+        ^"vandn.vv" | ^"vand.vv" | ^"vor.vv" | ^"vxor.vv" |
+        ^"vsll.vv" | ^"vsrl.vv" | ^"vsra.vv" | ^"vrol.vv" | ^"vror.vv" | ^"vwsll.vv" |
+        ^"vclmulh.vv" | ^"vclmul.vv" |
         ^"vdivu.vv" | ^"vdiv.vv" | ^"vremu.vv" | ^"vrem.vv" |
         ^"vmulhu.vv" | ^"vmulhsu.vv" | ^"vmulh.vv" | ^"vmul.vv" |
         ^"vmadd.vv" | ^"vnmsub.vv" | ^"vmacc.vv" | ^"vnmsac.vv" |
+        ^"vfwmaccbf16.vv" |
+        ^"vghsh.vv" | ^"vsha2ms.vv" | ^"vsha2ch.vv" | ^"vsha2cl.vv" | ^"vsm3me.vv" |
         ^"vmseq.vv" | ^"vmsne.vv" | ^"vmsltu.vv" | ^"vmslt.vv" | ^"vmsleu.vv" | ^"vmsle.vv" |
         ^"vmadc.vv" | ^"vmsbc.vv" |
         ^"vsaddu.vv" | ^"vsadd.vv" | ^"vssubu.vv" | ^"vssub.vv" |
@@ -481,10 +485,13 @@ rv_v_valu_vv_incs = @{
 rv_v_valu_vx_incs = @{
     (
         ^"vadd.vx" | ^"vsub.vx" | ^"vrsub.vx" | ^"vminu.vx" | ^"vmin.vx" | ^"vmaxu.vx" | ^"vmax.vx" |
-        ^"vand.vx" | ^"vor.vx" | ^"vxor.vx" | ^"vsll.vx" | ^"vsrl.vx" | ^"vsra.vx" |
+        ^"vandn.vx" | ^"vand.vx" | ^"vor.vx" | ^"vxor.vx" |
+        ^"vsll.vx" | ^"vsrl.vx" | ^"vsra.vx" | ^"vrol.vx" | ^"vror.vx" | ^"vwsll.vx" |
+        ^"vclmulh.vx" | ^"vclmul.vx" |
         ^"vdivu.vx" | ^"vdiv.vx" | ^"vremu.vx" | ^"vrem.vx" |
         ^"vmulhu.vx" | ^"vmulhsu.vx" | ^"vmulh.vx" | ^"vmul.vx" |
         ^"vmadd.vx" | ^"vnmsub.vx" | ^"vmacc.vx" | ^"vnmsac.vx" |
+        ^"vfwmaccbf16.vf" |
         ^"vmseq.vx" | ^"vmsne.vx" | ^"vmsltu.vx" | ^"vmslt.vx" |
         ^"vmsleu.vx" | ^"vmsle.vx" | ^"vmsgtu.vx" | ^"vmsgt.vx" |
         ^"vmadc.vx" | ^"vmsbc.vx" |
@@ -497,7 +504,8 @@ rv_v_valu_vx_incs = @{
 rv_v_valu_vi_incs = @{
     (
         ^"vadd.vi" | ^"vrsub.vi" | ^"vand.vi" | ^"vor.vi" | ^"vxor.vi" |
-        ^"vsll.vi" | ^"vsrl.vi" | ^"vsra.vi" |
+        ^"vsll.vi" | ^"vsrl.vi" | ^"vsra.vi" | ^"vror.vi" | ^"vwsll.vi" |
+        ^"vaeskf1.vi" | ^"vaeskf2.vi" | ^"vsm4k.vi" | ^"vsm3c.vi" |
         ^"vmseq.vi" | ^"vmsne.vi" | ^"vmsleu.vi" | ^"vmsle.vi" | ^"vmsgtu.vi" | ^"vmsgt.vi" |
         ^"vmadc.vi" | ^"vsaddu.vi" | ^"vsadd.vi" | ^"vssrl.vi" | ^"vssra.vi" |
         ^"vrgather.vi" | ^"vslideup.vi" | ^"vslidedown.vi"
@@ -508,7 +516,12 @@ rv_v_unary_2reg_incs = @{
         ^"vmv.v.v" | ^"vmv.v.x" | ^"vmv.x.s" | ^"vmv.s.x" |
         ^"vmv1r.v" | ^"vmv2r.v" | ^"vmv4r.v" | ^"vmv8r.v" |
         ^"vcpop.m" | ^"vfirst.m" | ^"vmsbf.m" | ^"vmsof.m" | ^"vmsif.m" | ^"viota.m" |
-        ^"vmnot.m" | ^"vnot.m"
+        ^"vmnot.m" | ^"vnot.m" |
+        ^"vfncvtbf16.f.f.w" | ^"vfwcvtbf16.f.f.v" |
+        ^"vbrev8.v" | ^"vrev8.v" | ^"vbrev.v" | ^"vclz.v" | ^"vctz.v" | ^"vcpop.v" |
+        ^"vaesdm.vv" | ^"vaesdm.vs" | ^"vaesdf.vv" | ^"vaesdf.vs" |
+        ^"vaesem.vv" | ^"vaesem.vs" | ^"vaesef.vv" | ^"vaesef.vs" | ^"vaesz.vs" |
+        ^"vgmul.vv" | ^"vsm4r.vv" | ^"vsm4r.vs"
     ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
 }
 rv_v_unary_imm_incs = @{ ^"vmv.v.i" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
