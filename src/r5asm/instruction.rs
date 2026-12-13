@@ -583,6 +583,43 @@ impl Instruction {
         self.source_ranges.rel_fun.as_ref()
     }
 
+    fn split_atomic_order_suffix(name: &str) -> (String, Option<&'static str>) {
+        let lower = name.to_ascii_lowercase();
+        for (suffix, order) in [(".aqrl", "aqrl"), (".aq", "aq"), (".rl", "rl")] {
+            if lower.ends_with(suffix) {
+                let base_len = name.len() - suffix.len();
+                return (name[..base_len].to_string(), Some(order));
+            }
+        }
+        (name.to_string(), None)
+    }
+
+    fn parse_atomic_mem_addr<'a>(
+        inc_name: &str,
+        mem_pair: &Pair<'a, Rule>,
+    ) -> Result<Pair<'a, Rule>, AsmError> {
+        let inner = mem_pair.clone().into_inner().collect::<Vec<_>>();
+        match inner.as_slice() {
+            [reg_pair] if reg_pair.as_rule() == Rule::registers => Ok(reg_pair.clone()),
+            [offset_pair, reg_pair]
+                if offset_pair.as_rule() == Rule::integer && reg_pair.as_rule() == Rule::registers =>
+            {
+                let offset = pair_to_i64(offset_pair)?;
+                if offset != 0 {
+                    return Err(AsmError::GeneralError(
+                        (file!(), line!()).into(),
+                        format!("{inc_name} memory operand offset must be 0, got {offset}"),
+                    ));
+                }
+                Ok(reg_pair.clone())
+            }
+            _ => Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                format!("invalid memory operand `{}` for {inc_name}", mem_pair.as_str()),
+            )),
+        }
+    }
+
     pub (crate) fn from_pair(pair:&Pair<Rule>, config:&mut CodeGenConfiguration) -> Result<Vec<Self>, AsmError> {
         let inner = pair.to_owned().into_inner()
                     .nth(0)
@@ -590,7 +627,19 @@ impl Instruction {
         let inner_rule = inner.as_rule();
         
         let extension_inc = inner.into_inner().nth(0).unwrap();
-        let inc_name = Self::get_inc(&extension_inc)?;
+        let raw_inc_name = Self::get_inc(&extension_inc)?;
+        let extention_type = 
+            if inner_rule == Rule::pseudoinstructions { BasicInstructionExtensions::PseudoInstructions } 
+            else { Self::get_inc_extension_type(&extension_inc)? };
+        let (inc_name, suffix_order) = if matches!(
+            extention_type,
+            BasicInstructionExtensions::Rv32aInstructions
+                | BasicInstructionExtensions::Rv64a128aInstructions
+        ) {
+            Self::split_atomic_order_suffix(&raw_inc_name)
+        } else {
+            (raw_inc_name, None)
+        };
         let lower_name = inc_name.to_ascii_lowercase();
         let rv32_only = lower_name.starts_with("aes32")
             || matches!(
@@ -605,6 +654,8 @@ impl Instruction {
                     | "sha512sum1r"
             );
         let rv64_only = lower_name.starts_with("aes64")
+            || (extention_type == BasicInstructionExtensions::Rv64a128aInstructions
+                && lower_name.ends_with(".d"))
             || matches!(
                 lower_name.as_str(),
                 "packw"
@@ -624,8 +675,11 @@ impl Instruction {
                     | "rorw"
                     | "roriw"
             );
+        let rv128_only = extention_type == BasicInstructionExtensions::Rv64a128aInstructions
+            && lower_name.ends_with(".q");
         if (rv32_only && *config.get_build_target() != 4)
             || (rv64_only && *config.get_build_target() != 8)
+            || (rv128_only && *config.get_build_target() != 16)
         {
             return Err(AsmError::GeneralError(
                 (file!(), line!()).into(),
@@ -633,9 +687,6 @@ impl Instruction {
             ));
         }
         let inc_name_location = Self::get_inc_name_range(&extension_inc);
-        let extention_type = 
-            if inner_rule == Rule::pseudoinstructions { BasicInstructionExtensions::PseudoInstructions } 
-            else { Self::get_inc_extension_type(&extension_inc)? };
         let inc_type = if extention_type == BasicInstructionExtensions::RvVInstructions {
             InstructionTypes::UnKnown
         } else {
@@ -666,6 +717,53 @@ impl Instruction {
                         }
                         _ => Err(AsmError::MissingCase((file!(), line!()).into(), Rule::rv_privileged_instructions)),
                     }
+                } else if matches!(
+                    extention_type,
+                    BasicInstructionExtensions::Rv32aInstructions
+                        | BasicInstructionExtensions::Rv64a128aInstructions
+                ) {
+                    let mut r = match rules.as_slice() {
+                        [_, (Rule::registers, rd), (Rule::atomic_mem_addr, mem)] => {
+                            let addr_reg = Self::parse_atomic_mem_addr(&inc_name, mem)?;
+                            Self::new_r0_r1(inc_name, inc_type, extention_type, rd, &addr_reg)
+                        }
+                        [_, (Rule::registers, rd), (Rule::atomic_mem_addr, mem), (Rule::option, opt)] => {
+                            let addr_reg = Self::parse_atomic_mem_addr(&inc_name, mem)?;
+                            Self::new_r0_r1_option(inc_name, inc_type, extention_type, rd, &addr_reg, opt)
+                        }
+                        [_, (Rule::registers, rd), (Rule::registers, rs2), (Rule::atomic_mem_addr, mem)] => {
+                            let addr_reg = Self::parse_atomic_mem_addr(&inc_name, mem)?;
+                            Self::new_r0_r1_r2(inc_name, inc_type, extention_type, rd, &addr_reg, rs2)
+                        }
+                        [_, (Rule::registers, rd), (Rule::registers, rs2), (Rule::atomic_mem_addr, mem), (Rule::option, opt)] => {
+                            let addr_reg = Self::parse_atomic_mem_addr(&inc_name, mem)?;
+                            Self::new_r0_r1_r2_option(inc_name, inc_type, extention_type, rd, &addr_reg, rs2, opt)
+                        }
+                        [_, (Rule::registers, rd), (Rule::registers, rs1)] => {
+                            Self::new_r0_r1(inc_name, inc_type, extention_type, rd, rs1)
+                        }
+                        [_, (Rule::registers, rd), (Rule::registers, rs1), (Rule::option, opt)] => {
+                            Self::new_r0_r1_option(inc_name, inc_type, extention_type, rd, rs1, opt)
+                        }
+                        [_, (Rule::registers, rd), (Rule::registers, rs1), (Rule::registers, rs2)] => {
+                            Self::new_r0_r1_r2(inc_name, inc_type, extention_type, rd, rs1, rs2)
+                        }
+                        [_, (Rule::registers, rd), (Rule::registers, rs1), (Rule::registers, rs2), (Rule::option, opt)] => {
+                            Self::new_r0_r1_r2_option(inc_name, inc_type, extention_type, rd, rs1, rs2, opt)
+                        }
+                        _ => return Err(AsmError::MissingCase((file!(), line!()).into(), Rule::rv32a_instructions)),
+                    };
+                    if let Some(order) = suffix_order {
+                        if r.option.is_some() {
+                            return Err(AsmError::GeneralError(
+                                (file!(), line!()).into(),
+                                format!("duplicate atomic ordering specifier on {}", r.name),
+                            ));
+                        }
+                        r.option = Some(order.to_string());
+                    }
+                    let _ = r.get_atomic_option()?;
+                    Ok(vec![r])
                 } else {
                 match rules.as_slice() {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2), (Rule::integer, bs)] => {
@@ -1736,6 +1834,8 @@ impl Instruction {
     pub (crate) fn get_alternative_r2_value(&self) -> Option<u32> {
         let op = OpCode::from_str(&self.name)?;
         match op {
+            OpCode::Lrw |
+            OpCode::Lrd |
             OpCode::Fsqrts |
             OpCode::Fsqrtd |
             OpCode::Fsqrth |
@@ -2482,8 +2582,8 @@ impl Instruction {
             if let Some(n) = self.option.as_ref() {
                 match n.to_uppercase().as_str() {
                     "AQ" => Ok(0b10),
-                    "REL" => Ok(0b01),
-                    "AQREL" => Ok(0b11),
+                    "RL" | "REL" => Ok(0b01),
+                    "AQRL" | "AQREL" => Ok(0b11),
                     _ => Err(AsmError::WrongType((file!(), line!()).into(), format!("cannot find {n} as a valid atomic option value"))),
                 }
             }

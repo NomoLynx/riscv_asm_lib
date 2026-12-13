@@ -345,21 +345,26 @@ rvm64_128_instructions = {
 
 rvm64_128_incs = { (^"mulw" | ^"muld" | ^"divw" | ^"divuw" | ^"divd" | ^"remuw" | ^"remud" | ^"remw" | ^"remd") }
 
+atomic_order_suffix = _{ ^".aqrl" | ^".aq" | ^".rl" }
+atomic_mem_addr = { (integer)? ~ "(" ~ rs1 ~ ")" }
+
 rv64a_128a_instructions = { 
-    #inc_name = rv64a_128a_incs ~ rd ~ "," ~ rs1 ~ ("," ~ option)? | 
+    #inc_name = rv64a_128a_2reg_incs ~ rd ~ "," ~ (atomic_mem_addr | rs1) ~ ("," ~ option)? | 
+    #inc_name = rv64a_128a_incs ~ rd ~ "," ~ rs2 ~ "," ~ atomic_mem_addr ~ ("," ~ option)? |
     #inc_name = rv64a_128a_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ ("," ~ option)?
 }
 
-rv64a_128a_2reg_incs = { (^"lr.d" | ^"lr.q") }
-rv64a_128a_incs = { (^"sc.d" | ^"sc.q" | ^"amoswap.d" | ^"amoswap.q" | ^"amoadd.d" | ^"amoadd.q" | ^"amoxor.d" | ^"amoxor.q" | ^"amoand.d" | ^"amoand.q" | ^"amoor.d" | ^"amoor.q" | ^"amominu.d" | ^"amominu.q" | ^"amomaxu.d" | ^"amomaxu.q" | ^"amomin.d" | ^"amomin.q" | ^"amomax.d" | ^"amomax.q") }
+rv64a_128a_2reg_incs = @{ (^"lr.d" | ^"lr.q") ~ atomic_order_suffix? ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv64a_128a_incs = @{ (^"sc.d" | ^"sc.q" | ^"amoswap.d" | ^"amoswap.q" | ^"amoadd.d" | ^"amoadd.q" | ^"amoxor.d" | ^"amoxor.q" | ^"amoand.d" | ^"amoand.q" | ^"amoor.d" | ^"amoor.q" | ^"amominu.d" | ^"amominu.q" | ^"amomaxu.d" | ^"amomaxu.q" | ^"amomin.d" | ^"amomin.q" | ^"amomax.d" | ^"amomax.q") ~ atomic_order_suffix? ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
 
 rv32a_instructions = {
-    #inc_name = rv32a_2reg_incs ~ rd ~ "," ~ rs1 ~ ("," ~ option)? | 
+    #inc_name = rv32a_2reg_incs ~ rd ~ "," ~ (atomic_mem_addr | rs1) ~ ("," ~ option)? | 
+    #inc_name = rv32a_incs ~ rd ~ "," ~ rs2 ~ "," ~ atomic_mem_addr ~ ("," ~ option)? |
     #inc_name = rv32a_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ ("," ~ option)?
 }
 
-rv32a_2reg_incs = { ^"lr.w" }
-rv32a_incs = { (^"sc.w" | ^"amoswap.w" | ^"amoadd.w" | ^"amoxor.w" | ^"amoand.w" | ^"amoor.w" | ^"amominu.w" | ^"amomaxu.w" | ^"amomin.w" | ^"amomax.w") }
+rv32a_2reg_incs = @{ ^"lr.w" ~ atomic_order_suffix? ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv32a_incs = @{ (^"sc.w" | ^"amoswap.w" | ^"amoadd.w" | ^"amoxor.w" | ^"amoand.w" | ^"amoor.w" | ^"amominu.w" | ^"amomaxu.w" | ^"amomin.w" | ^"amomax.w") ~ atomic_order_suffix? ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
 
 rvf_instructions = {
     #inc_name = rvf_move_incs ~ rd ~ "," ~ rs1 ~ ("," ~ option)? |                    //move
@@ -530,7 +535,7 @@ rs2 = _{ registers }
 rs3 = _{ registers }
 imm = _{ integer | imm_macro | var_name | single_character  }
 shamt = _{ integer | var_name }
-option = { ^"rne" | ^"rtz" | ^"rdn" | ^"rup" | ^"rmm" | ^"dyn" | ^"aqrel" | ^"aq" | ^"rel" | ^"v0.t" }
+option = { ^"rne" | ^"rtz" | ^"rdn" | ^"rup" | ^"rmm" | ^"dyn" | ^"aqrel" | ^"aqrl" | ^"aq" | ^"rel" | ^"rl" | ^"v0.t" }
 
 // define identifer to support dot, like A.b.c and a
 var_name = @{ identifier ~ ("." ~ identifier)* ~ ("@" ~ ("." ~ identifier)*)? }

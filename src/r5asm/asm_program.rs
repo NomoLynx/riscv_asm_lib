@@ -1573,7 +1573,7 @@ impl AsmProgram {
                     let Some(value) = op_code.get_funct7() else {
                         return Err(AsmError::NoFound((file!(), line!()).into(), format!("cannot find funct7 from {op_code:?} for atomic operation")))
                     };
-                    let y = (value as u32) & ((! 0b11) | v);
+                    let y = ((value as u32) & !0b11) | v;
                     funct7 = format!("{y:0>7b}");
                 }
                 else {
