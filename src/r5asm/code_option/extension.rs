@@ -339,6 +339,7 @@ const IMPLIES: &[(Ext, &[Ext])] = &[
     (Zcf, &[Zca]),
     (Zcmp, &[Zca]),
     (Zcmt, &[Zca, Zicsr]),
+    (Zclsd, &[Zca, Zilsd]),
     (Zce, &[Zca, Zcb, Zcmp, Zcmt]),
     // counters
     (Zicntr, &[Zicsr]),

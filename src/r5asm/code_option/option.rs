@@ -13,6 +13,8 @@ pub struct CodeOption {
     relax: bool,
     pic: bool,
     zcmt_text_words: bool,
+    zilsd_enabled: bool,
+    zclsd_enabled: bool,
     operation: Option<OptionOperation>,
 }
 
@@ -27,16 +29,37 @@ impl CodeOption {
             if ext == Ext::Zcmt {
                 self.zcmt_text_words = true;
             }
+            if ext == Ext::Zilsd {
+                self.zilsd_enabled = true;
+            }
+            if ext == Ext::Zclsd {
+                self.zclsd_enabled = true;
+                self.zilsd_enabled = true;
+            }
         } else {
             self.explicit.remove(ext);
             if ext == Ext::Zcmt {
                 self.zcmt_text_words = false;
+            }
+            if ext == Ext::Zilsd {
+                self.zilsd_enabled = false;
+            }
+            if ext == Ext::Zclsd {
+                self.zclsd_enabled = false;
             }
         }
     }
 
     pub fn has_zcmt_text_words(&self) -> bool {
         self.zcmt_text_words
+    }
+
+    pub fn has_zilsd(&self) -> bool {
+        self.zilsd_enabled
+    }
+
+    pub fn has_zclsd(&self) -> bool {
+        self.zclsd_enabled
     }
 
     pub fn recompute(&mut self, xlen: u8) {
@@ -84,6 +107,8 @@ impl CodeOption {
             relax: false,
             pic: false,
             zcmt_text_words: false,
+            zilsd_enabled: false,
+            zclsd_enabled: false,
             operation: None,
         }
     }
@@ -112,6 +137,8 @@ impl Add for CodeOption {
         result.relax |= other.relax;
         result.pic |= other.pic;
         result.zcmt_text_words |= other.zcmt_text_words;
+        result.zilsd_enabled |= other.zilsd_enabled;
+        result.zclsd_enabled |= other.zclsd_enabled;
         result.operation = other.operation;
         result
     }

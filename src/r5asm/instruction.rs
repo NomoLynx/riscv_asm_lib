@@ -693,6 +693,7 @@ impl Instruction {
             BasicInstructionExtensions::RvVInstructions
                 | BasicInstructionExtensions::RvZfaInstructions
                 | BasicInstructionExtensions::RvHintsMopInstructions
+                | BasicInstructionExtensions::RvExtAtomicsInstructions
         ) {
             InstructionTypes::UnKnown
         } else {
@@ -713,6 +714,11 @@ impl Instruction {
                 }
                 if extention_type == BasicInstructionExtensions::RvHintsMopInstructions {
                     let mut instruction = super::hints_mop_instructions::parse(&extension_inc, *config.get_build_target())?;
+                    instruction.source_ranges.name = inc_name_location;
+                    return Ok(vec![instruction]);
+                }
+                if extention_type == BasicInstructionExtensions::RvExtAtomicsInstructions {
+                    let mut instruction = super::ext_atomics_instructions::parse(&extension_inc, *config.get_build_target())?;
                     instruction.source_ranges.name = inc_name_location;
                     return Ok(vec![instruction]);
                 }
@@ -2503,7 +2509,9 @@ impl Instruction {
         }
         else if matches!(
             self.inc_extensions_and_type,
-            BasicInstructionExtensions::RvVInstructions | BasicInstructionExtensions::RvZfaInstructions
+            BasicInstructionExtensions::RvVInstructions
+                | BasicInstructionExtensions::RvZfaInstructions
+                | BasicInstructionExtensions::RvExtAtomicsInstructions
         ) {
             Ok(4)
         }
