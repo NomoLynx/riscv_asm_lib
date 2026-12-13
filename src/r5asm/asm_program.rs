@@ -10,7 +10,7 @@ use crate::r5asm::code_option::option_operation::OptionOperation;
 
 use super::basic_instruction_extensions::BasicInstructionExtensions;
 use super::code_gen_config::CodeGenConfiguration;
-use super::compact_inc::get_machine_code_from_compact_inc;
+use super::compact_inc::get_machine_code_from_compact_inc_with_zclsd;
 use super::directive::{Directive, DirectiveName};
 use super::dynamic_structure::ELFDynamicStructure;
 use super::external_label::ExternalLabel;
@@ -138,6 +138,21 @@ impl AsmProgram {
         let mut result = CodeOption::empty();
         for option in self.options.iter() {
             result = result + option.clone();
+        }
+        for section in &self.sections {
+            for item in section.get_all_items() {
+                if let SectionItem::Directive(directive) = item.get_item() {
+                    if directive.get_name() == &DirectiveName::Option {
+                        for param in directive.get_parameters() {
+                            for token in param.split(',').map(str::trim) {
+                                if (token.starts_with('+') || token.starts_with('-')) && token.len() > 1 {
+                                    result.apply_arch_ext(token);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         result
@@ -440,6 +455,7 @@ impl AsmProgram {
                                     | BasicInstructionExtensions::RvVInstructions
                                     | BasicInstructionExtensions::RvZfaInstructions
                                     | BasicInstructionExtensions::RvHintsMopInstructions
+                                    | BasicInstructionExtensions::RvExtAtomicsInstructions
                             )
                                 && n.get_op_code()? == OpCode::Addi
                                 && n.imm_to_u32()? == 0
@@ -1056,7 +1072,9 @@ impl AsmProgram {
                 if !inc.is_generate
                     || matches!(
                         inc.inc_extensions_and_type,
-                        BasicInstructionExtensions::RvVInstructions | BasicInstructionExtensions::RvZfaInstructions
+                        BasicInstructionExtensions::RvVInstructions
+                            | BasicInstructionExtensions::RvZfaInstructions
+                            | BasicInstructionExtensions::RvExtAtomicsInstructions
                     )
                 {
                     continue;
@@ -1473,6 +1491,9 @@ impl AsmProgram {
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvHintsMopInstructions {
             return super::hints_mop_instructions::emit(inc, inc_offset);
         }
+        if inc.inc_extensions_and_type == BasicInstructionExtensions::RvExtAtomicsInstructions {
+            return super::ext_atomics_instructions::emit(inc, inc_offset);
+        }
 
         // debug_string(format!("Generate binary for {inc:?} @ 0x{:x}", item.offset));
         let op_code = inc.get_op_code()?;
@@ -1526,6 +1547,25 @@ impl AsmProgram {
             }
             InstructionTypes::I => {
                 let rd = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
+                if op_code == OpCode::Ld && build_target == 4 {
+                    if !self.calculate_options().has_zilsd() {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            "ld on RV32 requires .option arch, +zilsd".into(),
+                        ));
+                    }
+                    let raw_rd = inc.r0_name.as_deref().unwrap_or_default().to_ascii_lowercase();
+                    let rd_num = u32::from_str_radix(&rd, 2).unwrap_or(1);
+                    if raw_rd.starts_with('v')
+                        || (raw_rd.starts_with('f') && raw_rd != "fp")
+                        || rd_num % 2 != 0
+                    {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            format!("Zilsd ld on RV32 requires an even integer register pair, got '{raw_rd}'"),
+                        ));
+                    }
+                }
                 let funct3 = if let Some(n) = inc.get_option_value_str() { n } 
                                      else { op_code.get_funct3_str()? };
                 let imm_len = 12;
@@ -1681,6 +1721,25 @@ impl AsmProgram {
                 let funct3 = if let Some(n) = inc.get_option_value_str() { n } 
                                      else { op_code.get_funct3_str()? };
                 let r2 = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
+                if op_code == OpCode::Sd && build_target == 4 {
+                    if !self.calculate_options().has_zilsd() {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            "sd on RV32 requires .option arch, +zilsd".into(),
+                        ));
+                    }
+                    let raw_r2 = inc.r0_name.as_deref().unwrap_or_default().to_ascii_lowercase();
+                    let r2_num = u32::from_str_radix(&r2, 2).unwrap_or(1);
+                    if raw_r2.starts_with('v')
+                        || (raw_r2.starts_with('f') && raw_r2 != "fp")
+                        || r2_num % 2 != 0
+                    {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            format!("Zilsd sd on RV32 requires an even integer register pair, got '{raw_r2}'"),
+                        ));
+                    }
+                }
                 let r1 = inc.get_register_id_as_string(InstructionRegisterName::Rs1, regs)?;
                 let imm11_5 = Self::substring(imm_str.as_str(), 0, imm_str.len() - 5);
                 let machine_code_str = format!("{imm11_5}{r2}{r1}{funct3}{imm4_0}{op_code_str}");
@@ -1708,7 +1767,8 @@ impl AsmProgram {
                 Ok(r)
             }
             InstructionTypes::COMPACT => {
-                let r = get_machine_code_from_compact_inc(inc, inc_offset, regs, build_target)?;
+                let zclsd = self.calculate_options().has_zclsd();
+                let r = get_machine_code_from_compact_inc_with_zclsd(inc, inc_offset, regs, build_target, zclsd)?;
                 Ok([r].to_vec())
             }
             InstructionTypes::UnKnown => {

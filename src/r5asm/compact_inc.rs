@@ -65,15 +65,39 @@ pub (super) fn lui_immediate(value:i64) -> Option<i64> {
     (field != 0 && (-32..=31).contains(&field)).then_some(field)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn get_machine_code_from_compact_inc(inc:&Instruction, inc_offset:usize, regs:&Register, build_target:u8) -> Result<MachineCode, AsmError> {
+    get_machine_code_from_compact_inc_with_zclsd(inc, inc_offset, regs, build_target, false)
+}
+
+pub fn get_machine_code_from_compact_inc_with_zclsd(
+    inc: &Instruction,
+    inc_offset: usize,
+    regs: &Register,
+    build_target: u8,
+    zclsd: bool,
+) -> Result<MachineCode, AsmError> {
     let op = inc.get_op_code()?;
     require(inc, op.is_compact_inc(), "not a compressed opcode")?;
     if matches!(op, OpCode::Clq | OpCode::Clqsp | OpCode::Csq | OpCode::Csqsp) {
         return encode_legacy_quad(inc, inc_offset, regs);
     }
     require(inc, matches!(build_target, 4 | 8), "current C encoding requires RV32 or RV64")?;
-    require(inc, !matches!(op, OpCode::Cld | OpCode::Cldsp | OpCode::Csd | OpCode::Csdsp
-        | OpCode::Caddiw | OpCode::Caddw | OpCode::Csubw) || build_target == 8, "instruction is RV64-only")?;
+    require(inc, !matches!(op, OpCode::Caddiw | OpCode::Caddw | OpCode::Csubw) || build_target == 8, "instruction is RV64-only")?;
+    require(
+        inc,
+        !matches!(op, OpCode::Cld | OpCode::Cldsp | OpCode::Csd | OpCode::Csdsp)
+            || build_target == 8
+            || (build_target == 4 && zclsd),
+        "instruction requires RV64 or Zclsd on RV32",
+    )?;
+    if build_target == 4 && zclsd {
+        require(
+            inc,
+            !matches!(op, OpCode::Cfld | OpCode::Cfldsp | OpCode::Cfsd | OpCode::Cfsdsp),
+            "Zcd floating-point double instructions conflict with Zclsd on RV32",
+        )?;
+    }
     require(inc, !matches!(op, OpCode::Cflw | OpCode::Cflwsp | OpCode::Cfsw | OpCode::Cfswsp | OpCode::Cjal)
         || build_target == 4, "instruction is RV32-only")?;
     let opcode = op.get_value() as u16;
@@ -88,17 +112,24 @@ pub fn get_machine_code_from_compact_inc(inc:&Instruction, inc_offset:usize, reg
         | OpCode::Csw | OpCode::Csd | OpCode::Cfsw | OpCode::Cfsd => {
             let floating = matches!(op, OpCode::Cflw | OpCode::Cfld | OpCode::Cfsw | OpCode::Cfsd);
             let double = matches!(op, OpCode::Cld | OpCode::Cfld | OpCode::Csd | OpCode::Cfsd);
-            let data = prime(inc, register(inc, inc.r0_name.as_ref(), regs, floating)?)?;
+            let raw_data = register(inc, inc.r0_name.as_ref(), regs, floating)?;
+            if build_target == 4 && matches!(op, OpCode::Cld | OpCode::Csd) {
+                require(inc, raw_data % 2 == 0, "Zclsd requires an even register pair")?;
+            }
+            let data = prime(inc, raw_data)?;
             let base = prime(inc, register(inc, inc.r1_name.as_ref(), regs, false)?)?;
             let scale = if double { 8 } else { 4 };
             let imm = immediate(inc, 0, 31 * scale, scale)?;
             f3()? | scatter(imm, if double { LD_BITS } else { LW_BITS }) | (base << 7) | (data << 2) | opcode
         }
-        OpCode::Clwsp | OpCode::Cldsp | OpCode::Cflwsp | OpCode::Cfldsp => {
+        OpCode::Clwsp | OpCode::Cldsp | OpCode::Cfldsp | OpCode::Cflwsp => {
             let floating = matches!(op, OpCode::Cflwsp | OpCode::Cfldsp);
             let double = matches!(op, OpCode::Cldsp | OpCode::Cfldsp);
             let data = register(inc, inc.r0_name.as_ref(), regs, floating)?;
             require(inc, floating || data != 0, "integer stack-load destination cannot be x0")?;
+            if build_target == 4 && op == OpCode::Cldsp {
+                require(inc, data % 2 == 0, "Zclsd c.ldsp requires an even destination register pair")?;
+            }
             stack_base(inc, regs)?;
             let scale = if double { 8 } else { 4 };
             let imm = immediate(inc, 0, 63 * scale, scale)?;
@@ -108,6 +139,9 @@ pub fn get_machine_code_from_compact_inc(inc:&Instruction, inc_offset:usize, reg
             let floating = matches!(op, OpCode::Cfswsp | OpCode::Cfsdsp);
             let double = matches!(op, OpCode::Csdsp | OpCode::Cfsdsp);
             let data = register(inc, inc.r0_name.as_ref(), regs, floating)?;
+            if build_target == 4 && op == OpCode::Csdsp {
+                require(inc, data % 2 == 0, "Zclsd c.sdsp requires an even source register pair")?;
+            }
             stack_base(inc, regs)?;
             let scale = if double { 8 } else { 4 };
             let imm = immediate(inc, 0, 63 * scale, scale)?;
