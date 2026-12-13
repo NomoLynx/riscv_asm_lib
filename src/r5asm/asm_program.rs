@@ -11,7 +11,7 @@ use crate::r5asm::code_option::option_operation::OptionOperation;
 use super::basic_instruction_extensions::BasicInstructionExtensions;
 use super::code_gen_config::CodeGenConfiguration;
 use super::compact_inc::get_machine_code_from_compact_inc;
-use super::directive::Directive;
+use super::directive::{Directive, DirectiveName};
 use super::dynamic_structure::ELFDynamicStructure;
 use super::external_label::ExternalLabel;
 use super::imm_macro::ImmMacro;
@@ -37,6 +37,22 @@ use core_utils::debug::*;
 pub struct AsmProgram {
     sections : Vec<Section>,
     options: Vec<CodeOption>, 
+}
+
+struct TextWordContext<'a> {
+    labels: &'a HashMap<String, usize>,
+    location: usize,
+}
+
+impl parser_lib::expr_lang::ExpressionContextTrait for TextWordContext<'_> {
+    fn get_value(&self, identifier: &str) -> Option<super::ExprValue> {
+        let address = if identifier == "." {
+            self.location
+        } else {
+            *self.labels.get(identifier)?
+        };
+        i64::try_from(address).ok().map(super::ExprValue::from_i64)
+    }
 }
 
 impl AsmProgram {
@@ -146,9 +162,14 @@ impl AsmProgram {
                     }
                 }
                 SectionType::Text => {
+                    let option = self.calculate_options();
+                    assert!(!option.is_effective_empty());
+
                     for item in section.get_all_items() {
                         if let SectionItem::Directive(directive) = item.get_item() {
-                            if directive.is_data_definition_directive() {
+                            if directive.is_data_definition_directive()
+                                && !(option.has_zcmt_text_words() && directive.get_name() == &DirectiveName::Word)
+                            {
                                 return Err(AsmError::GeneralError(
                                     (file!(), line!()).into(),
                                     format!(
@@ -169,9 +190,6 @@ impl AsmProgram {
                             }
                         }
                     }
-
-                    let option = self.calculate_options();
-                    assert!(!option.is_effective_empty());
 
                     for inc2 in section.get_all_items() {
                         if let Some(inc) = inc2.get_inc() {
@@ -416,7 +434,10 @@ impl AsmProgram {
                 for inc in section.get_all_items_mut() {
                     match inc.get_inc_mut() {
                         Some(n) => {
-                            if n.get_op_code()? == OpCode::Addi && n.imm_to_u32()? == 0 {
+                            if n.inc_extensions_and_type != BasicInstructionExtensions::RvZcInstructions
+                                && n.get_op_code()? == OpCode::Addi
+                                && n.imm_to_u32()? == 0
+                            {
                                 n.set_is_generate(false)
                             }
                         }
@@ -1029,7 +1050,9 @@ impl AsmProgram {
                 if !inc.is_generate || inc.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
                     continue;
                 }
-                if inc.get_op_code()?.is_compact_inc() {
+                if inc.inc_extensions_and_type == BasicInstructionExtensions::RvZcInstructions
+                    || inc.get_op_code()?.is_compact_inc()
+                {
                     elf_file.header.set_e_flags(elf_file.header.get_e_flags() | 1);
                     break;
                 }
@@ -1292,11 +1315,43 @@ impl AsmProgram {
         let mut code_bin = Vec::default();
         let regs = Register::new();
         let labels = self.get_labels()?;
+        let literal_words = self.calculate_options().has_zcmt_text_words();
+        let duplicates = if literal_words {
+            self.get_duplicated_text_labels()
+        } else {
+            HashSet::new()
+        };
+        let mut addresses = HashMap::new();
+        if literal_words {
+            for label in labels.keys() {
+                if !duplicates.contains(label.name()) {
+                    if let Some(item) = labels.get(label.name()) {
+                        addresses.insert(label.name().to_string(), item.get_offset());
+                    }
+                }
+            }
+        }
 
         for section in self.get_txt_sections() {
-            for inc in section.get_instructions() {                
-                let mut machine_codes = self.get_machine_code_list_for_target(inc, &regs, &labels, build_target)?;
-                code_bin.append(&mut machine_codes)
+            for item in section.get_all_items() {
+                match item.get_item() {
+                    SectionItem::Instruction(_) => {
+                        let mut machine_codes = self.get_machine_code_list_for_target(item, &regs, &labels, build_target)?;
+                        code_bin.append(&mut machine_codes);
+                    }
+                    SectionItem::Directive(directive) if literal_words => {
+                        if directive.get_name() == &DirectiveName::Word {
+                            let context = TextWordContext {
+                                labels: &addresses,
+                                location: item.get_offset(),
+                            };
+                            code_bin.push(directive.get_checked_word_data(&context)?);
+                        } else if directive.get_name() == &DirectiveName::Align {
+                            code_bin.push(MachineCode::new_bytes(vec![0; directive.get_directive_size()?]));
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
 
@@ -1390,6 +1445,9 @@ impl AsmProgram {
 
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
             return emit_vector_instruction(inc, regs, inc_offset);
+        }
+        if inc.inc_extensions_and_type == BasicInstructionExtensions::RvZcInstructions {
+            return super::zc_instructions::emit(inc);
         }
 
         // debug_string(format!("Generate binary for {inc:?} @ 0x{:x}", item.offset));

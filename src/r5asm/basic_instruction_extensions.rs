@@ -3,6 +3,7 @@ use rust_macro::GenIsEnumVariant;
 #[derive(Clone, PartialEq, GenIsEnumVariant)]
 pub enum BasicInstructionExtensions {
     BaseIntegerInstructions,
+    RvZcInstructions,
     RvcInstructions,
     Rv64128,
     RvzbbInstructions,
@@ -28,6 +29,7 @@ impl BasicInstructionExtensions {
     pub (crate) fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "base_integer_instructions" => Some(Self::BaseIntegerInstructions),
+            "rv_zc_instructions" => Some(Self::RvZcInstructions),
             "rvc_instructions" => Some(Self::RvcInstructions),
             "rv_64_128" => Some(Self::Rv64128),
             "rv_zbb_instructions" => Some(Self::RvzbbInstructions),
@@ -55,6 +57,7 @@ impl std::fmt::Debug for BasicInstructionExtensions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let s = match self {
             Self::BaseIntegerInstructions => "BaseInteger",
+            Self::RvZcInstructions => "RVZc",
             Self::PseudoInstructions => "Pseudo",
             Self::Rv32aInstructions => "RV32",
             Self::Rv64128 => "RV64_128",

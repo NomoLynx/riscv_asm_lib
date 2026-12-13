@@ -485,6 +485,38 @@ impl Directive {
         }
     }
 
+    pub(crate) fn get_checked_word_data(&self, context: &dyn ExpressionContextTrait) -> Result<MachineCode, AsmError> {
+        if self.inc_name != DirectiveName::Word {
+            return Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                "Only .word literal data is supported in opted-in Zcmt text".to_string(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        for expression in &self.parameters {
+            let evaluated = expr_to_clrobj(expression, Some(context)).map_err(|error| {
+                AsmError::GeneralError(
+                    (file!(), line!()).into(),
+                    format!("Cannot resolve text word '{expression}': {error:?}"),
+                )
+            })?;
+            let value = evaluated.conv_u64().and_then(|value| value.u64()).map_err(|error| {
+                AsmError::GeneralError(
+                    (file!(), line!()).into(),
+                    format!("Cannot resolve text word '{expression}': {error:?}"),
+                )
+            })?;
+            let word = u32::try_from(value).map_err(|_| {
+                AsmError::GeneralError(
+                    (file!(), line!()).into(),
+                    format!("Text word '{expression}' exceeds 32 bits"),
+                )
+            })?;
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        Ok(MachineCode::new_bytes(bytes))
+    }
+
     pub fn get_equ(&self) -> Option<(&String, &String)> {
         match self.inc_name {
             DirectiveName::Equ => {
