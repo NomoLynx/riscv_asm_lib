@@ -12,6 +12,7 @@ Current crate version: **0.9.0**
 
 The current codebase includes the following updates and fixes:
 
+- **2026-12-13**: Updated coverage documentation for Chapter 28 `Zc` code-size reduction instructions, Chapter 29 bit-manipulation support, and the expanded Chapter 30 RVV vector instruction families.
 - **2026-12-05**: Reworked compact label resolution so branch and jump targets remain correct after instruction widths change; fixed fixed-width PLT behavior and cached instruction-register metadata lookups for faster repeated queries.
 - **2026-12-03**: Merged the compact/C-extension implementation and added branch-label re-resolution plus ELF fixed-layout regressions.
 - **2026-11-28**: Completed full-corpus compact-validation coverage for 168 assembly build groups, including RV64 native QEMU checks and fixed PLT-layout comparisons.
@@ -187,10 +188,12 @@ This assembler supports a practical, project-oriented subset of the RISC-V instr
 - **Zbb** — basic bit-manip operations including `andn`, `orn`, `xnor`, `rol`, `ror`, `rori`, `clz`, `ctz`, `cpop`, `sext.b`, `sext.h`, `orc.b`, `rev8`, `zext.h`, `min`, `minu`, `max`, `maxu`, and RV64 word forms such as `clzw`, `ctzw`, `cpopw`, `rolw`, `rorw`, and `roriw`
 - **Zbc** — carryless multiply operations in the supported subset
 - **Zbs** — single-bit operations such as `bclr`, `bext`, `binv`, `bset`, and their immediate forms (`bclri`, `bexti`, `binvi`, `bseti`)
+- **Zbkb / Zbkx** — scalar cryptographic bit operations such as `pack`, `packh`, `packw`, `xperm4`, and `xperm8`
+- **Zc** — Chapter 28 code-size reduction support, including `Zcb` byte/halfword loads and stores, extension and NOT instructions, `Zcmp` push/pop and return stack frames, and `Zcmt` register-pair move and jump-table forms
 - **Zicond** — `czero.eqz` and `czero.nez`
 - **K crypto** — supported subset of cryptographic instructions including `pack`, `packh`, `packw`, `brev8`, `zip`, `unzip`, `aes64*`, and `sha*`/`sm3*` variants that are wired into the grammar
 - **F / D** — single- and double-precision floating-point instructions including loads/stores, arithmetic, comparisons, class, conversion, and fused multiply-add forms
-- **RVV (vector extension)** — project-supported vector setup and arithmetic/load/store forms in the grammar
+- **RVV (vector extension)** — project-supported setup, arithmetic, fixed-point, reduction, mask, permutation, slide/gather, and unit/strided/indexed/segmented load-store forms in the grammar
 - **CSR / privileged** — CSR access instructions (`csrrw`, `csrrs`, `csrrc`, `csrrwi`, `csrrsi`, `csrrci`) and privileged/system forms like `wfi`, `ecall`, `ebreak`, `eret`, `sfence.vm`, and related trap/interrupt helpers
 - **Pseudo-instructions** — expanded during the second-round assembler pass
 
