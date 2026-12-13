@@ -19,11 +19,18 @@ pub fn parse_vm_from_option(option: Option<&str>) -> bool {
 
 pub fn parse_vload_kind(inc_name: &str) -> Option<VLoadKind> {
     let lower = inc_name.to_ascii_lowercase();
-    if lower.starts_with("vluxei") || lower.starts_with("vloxei") {
+    if lower.starts_with("vlux") || lower.starts_with("vlox") {
         Some(VLoadKind::Indexed)
-    } else if lower.starts_with("vlse") {
+    } else if lower.starts_with("vlse") || lower.starts_with("vlsseg") {
         Some(VLoadKind::Strided)
-    } else if lower.starts_with("vl") {
+    } else if lower.starts_with("vle")
+        || lower.starts_with("vlseg")
+        || lower.starts_with("vl1r")
+        || lower.starts_with("vl2r")
+        || lower.starts_with("vl4r")
+        || lower.starts_with("vl8r")
+        || lower == "vlm.v"
+    {
         Some(VLoadKind::UnitStride)
     } else {
         None
@@ -32,11 +39,18 @@ pub fn parse_vload_kind(inc_name: &str) -> Option<VLoadKind> {
 
 pub fn parse_vstore_kind(inc_name: &str) -> Option<VStoreKind> {
     let lower = inc_name.to_ascii_lowercase();
-    if lower.starts_with("vsuxei") || lower.starts_with("vsoxei") {
+    if lower.starts_with("vsux") || lower.starts_with("vsox") {
         Some(VStoreKind::Indexed)
-    } else if lower.starts_with("vsse") {
+    } else if lower.starts_with("vsse") || lower.starts_with("vssseg") {
         Some(VStoreKind::Strided)
-    } else if lower.starts_with("vs1r") || lower.starts_with("vse") {
+    } else if lower.starts_with("vse")
+        || lower.starts_with("vsseg")
+        || lower.starts_with("vs1r")
+        || lower.starts_with("vs2r")
+        || lower.starts_with("vs4r")
+        || lower.starts_with("vs8r")
+        || lower == "vsm.v"
+    {
         Some(VStoreKind::UnitStride)
     } else {
         None
