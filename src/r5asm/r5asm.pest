@@ -204,14 +204,16 @@ rvc_instructions = {
     #inc_name = rvc_instructions_store_imm_incs ~ rs2 ~ "," ~ imm | 
     #inc_name = rvc_instructions_store_incs ~ rs2 ~ "," ~ imm ~ "(" ~ rs1 ~ ")" |
     #inc_name = rvc_instructions_store_incs ~ rs2 ~ "," ~ rs1 ~ "," ~ imm |           //stores
+    #inc_name = rvc_instructions_addi4spn ~ rd ~ "," ~ rs1 ~ "," ~ imm |
     #inc_name = rvc_instructions_arithematic_incs ~ rd ~ "," ~ rs1 | 
     #inc_name = rvc_instructions_arithematic_imm_incs ~ rd ~ "," ~ imm |
     #inc_name = rvc_instructions_addi ~ ^"x0" ~ "," ~ imm |                  //arithemtic
     #inc_name = rvc_instructions_ssli ~ rd ~ "," ~ imm |                        //shifts
     #inc_name = rvc_instructions_branch_incs ~ rs1 ~ "," ~ imm |         //branches
-    #inc_name = rvc_instructions_jump_link_incs ~ rs1 |
-    #inc_name = rvc_instructions_jump_link_incs ~ imm |
-    #inc_name = rvc_instructions_jump_link_incs ~ rd ~ "," ~ rs1 |                          //jump and link
+    #inc_name = rvc_instructions_jump_reg_incs ~ rs1 |
+    #inc_name = rvc_instructions_jump_imm_incs ~ !registers ~ imm |
+    #inc_name = rvc_instructions_jump_reg_incs ~ rd ~ "," ~ rs1 |                          //jump and link
+    #inc_name = rvc_instructions_nop ~ integer |
     #inc_name = rvc_instructions_break                                          //system     
 }
 
@@ -219,12 +221,15 @@ rvc_instructions_load_imm_incs = { (^"c.flwsp" | ^"c.fldsp" | ^"c.lwsp" | ^"c.ld
 rvc_instructions_load_incs = { (^"c.flw" | ^"c.fld" | ^"c.lw" | ^"c.ld" | ^"c.lq") }
 rvc_instructions_store_imm_incs = { (^"c.fswsp" | ^"c.fsdsp" | ^"c.swsp" | ^"c.sdsp" | ^"c.sqsp") }
 rvc_instructions_store_incs = { (^"c.fsw" | ^"c.fsd" | ^"c.sw" | ^"c.sd" | ^"c.sq") }
+rvc_instructions_addi4spn = @{ ^"c.addi4spn" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
 rvc_instructions_arithematic_imm_incs = { (^"c.addi4spn" | ^"c.addi16sp" | ^"c.addiw" | ^"c.addi" | ^"c.lui" | ^"c.li" | ^"c.srli" | ^"c.srai" | ^"c.andi") }
 rvc_instructions_arithematic_incs = { (^"c.addw" | ^"c.add" | ^"c.mv" | ^"c.subw" | ^"c.sub" | ^"c.and" | ^"c.or" | ^"c.xor") }
 rvc_instructions_addi = { ^"c.addi16sp" }
 rvc_instructions_ssli = { ^"c.slli" }
 rvc_instructions_branch_incs = { (^"c.beqz" | ^"c.bnez") }
-rvc_instructions_jump_link_incs = { ^"c.jalr" | ^"c.jal" | ^"c.jr" | ^"c.j" }
+rvc_instructions_jump_reg_incs = @{ (^"c.jalr" | ^"c.jr") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rvc_instructions_jump_imm_incs = @{ (^"c.jal" | ^"c.j") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rvc_instructions_nop = @{ ^"c.nop" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
 rvc_instructions_break = { ^"c.ebreak" | ^"c.break" | ^"c.nop" }
 
 rv_64_128 = {
@@ -550,7 +555,7 @@ offset = _{ imm }
 symbol = @{ "."? ~ var_name }
 
 // register and register alias
-registers = @{ regiser_with_id | register_ABI }
+registers = @{ (regiser_with_id | register_ABI) ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
 regiser_with_id = @{ (^"x" | ^"f" | ^"v") ~ ASCII_DIGIT{1,2} | ^"pc" }   //give basic sanity check, but overall the register is only 32
 register_ABI = { 
     ^"zero" | ^"ra" | ^"sp" | ^"gp" | ^"tp" | ^"fp" | 
