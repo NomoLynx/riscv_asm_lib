@@ -74,6 +74,7 @@ define_exts! {
     // ---- supervisor / virtual memory ----
     Sstc => "sstc", Ssaia => "ssaia", Sscofpmf => "sscofpmf", Sscounterenw => "sscounterenw",
     Sscsrind => "sscsrind", Ssccptr => "ssccptr", Ssccfg => "ssccfg", Ssdbltrp => "ssdbltrp",
+    Ssctr => "ssctr",
     Ssnpm => "ssnpm", Sspm => "sspm", Ssqosid => "ssqosid", Ssstateen => "ssstateen",
     Ssstrict => "ssstrict", Sstvala => "sstvala", Sstvecd => "sstvecd", Ssu64xl => "ssu64xl", Supm => "supm",
     Svade => "svade", Svadu => "svadu", Svbare => "svbare", Svinval => "svinval", Svnapot => "svnapot",
@@ -81,6 +82,7 @@ define_exts! {
 
     // ---- machine / hypervisor ----
     Smaia => "smaia", Smcdeleg => "smcdeleg", Smcntrpmf => "smcntrpmf", Smcsrind => "smcsrind",
+    Smctr => "smctr",
     Smdbltrp => "smdbltrp", Smepmp => "smepmp", Smmpm => "smmpm", Smnpm => "smnpm",
     Smrnmi => "smrnmi", Smstateen => "smstateen",
     Shcounterenw => "shcounterenw", Shgatpa => "shgatpa", Shtvala => "shtvala",
@@ -342,9 +344,11 @@ const IMPLIES: &[(Ext, &[Ext])] = &[
     (Zcmt, &[Zca, Zicsr]),
     (Zclsd, &[Zca, Zilsd]),
     (Zce, &[Zca, Zcb, Zcmp, Zcmt]),
-    // counters
+    // counters & CFI
     (Zicntr, &[Zicsr]),
     (Zihpm, &[Zicsr]),
+    (Zicfilp, &[Zicsr]),
+    (Zicfiss, &[Zicsr, Zimop, Zaamo]),
     // scalar crypto
     (Zk, &[Zkn, Zkr, Zkt]),
     (Zkn, &[Zbkb, Zbkc, Zbkx, Zkne, Zknd, Zknh]),

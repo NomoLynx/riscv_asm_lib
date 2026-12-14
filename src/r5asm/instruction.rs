@@ -2538,12 +2538,14 @@ impl Instruction {
         else if self.inc_extensions_and_type == BasicInstructionExtensions::RvHintsMopInstructions {
             Ok(super::hints_mop_instructions::size_bytes(self))
         }
+        else if self.inc_extensions_and_type == BasicInstructionExtensions::RvSysCmoQInstructions {
+            Ok(super::sys_cmo_q_instructions::size_bytes(self))
+        }
         else if matches!(
             self.inc_extensions_and_type,
             BasicInstructionExtensions::RvVInstructions
                 | BasicInstructionExtensions::RvZfaInstructions
                 | BasicInstructionExtensions::RvExtAtomicsInstructions
-                | BasicInstructionExtensions::RvSysCmoQInstructions
         ) {
             Ok(4)
         }
