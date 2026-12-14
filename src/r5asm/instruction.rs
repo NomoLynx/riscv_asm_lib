@@ -688,7 +688,10 @@ impl Instruction {
             ));
         }
         let inc_name_location = Self::get_inc_name_range(&extension_inc);
-        let inc_type = if extention_type == BasicInstructionExtensions::RvVInstructions {
+        let inc_type = if matches!(
+            extention_type,
+            BasicInstructionExtensions::RvVInstructions | BasicInstructionExtensions::RvZfaInstructions
+        ) {
             InstructionTypes::UnKnown
         } else {
             OpCode::get_instruction_type_from_string(&inc_name)?
@@ -698,6 +701,11 @@ impl Instruction {
             Rule::basic_instructions => {
                 if extention_type == BasicInstructionExtensions::RvZcInstructions {
                     let mut instruction = super::zc_instructions::parse(&extension_inc, *config.get_build_target())?;
+                    instruction.source_ranges.name = inc_name_location;
+                    return Ok(vec![instruction]);
+                }
+                if extention_type == BasicInstructionExtensions::RvZfaInstructions {
+                    let mut instruction = super::zfa_instructions::parse(&extension_inc, *config.get_build_target())?;
                     instruction.source_ranges.name = inc_name_location;
                     return Ok(vec![instruction]);
                 }
@@ -2483,7 +2491,10 @@ impl Instruction {
         else if self.is_pseodu_inc() {
             Ok(4 * 2)   //  return as 2 instruction size
         }
-        else if self.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
+        else if matches!(
+            self.inc_extensions_and_type,
+            BasicInstructionExtensions::RvVInstructions | BasicInstructionExtensions::RvZfaInstructions
+        ) {
             Ok(4)
         }
         else {

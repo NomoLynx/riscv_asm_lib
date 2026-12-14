@@ -128,6 +128,7 @@ end_directive = { ".end" }
 instruction = { basic_instructions | pseudoinstructions }
 basic_instructions = { 
     rv_zc_instructions |        //Zc code-size reduction (Zcb, Zcmp, Zcmt)
+    rv_zfa_instructions |       //Zfa additional floating-point extension
     rv_k_crypto_instructions |  //K crypto extensions (supported subset)
     rv_zbb_instructions |       //Zbb extension
     rv_zbs_instructions |       //Zbs extension
@@ -210,6 +211,33 @@ rv_zc_stack = @{ (^"cm.popretz" | ^"cm.popret" | ^"cm.push" | ^"cm.pop") ~ !(ASC
 rv_zc_jump = @{ (^"cm.jalt" | ^"cm.jt") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
 zc_register_list = { "{" ~ zc_register_range ~ ("," ~ zc_register_range)* ~ "}" }
 zc_register_range = { registers ~ ("-" ~ registers)? }
+
+rv_zfa_instructions = {
+    #inc_name = rv_zfa_fli_incs ~ rd ~ "," ~ zfa_fli_const |
+    #inc_name = rv_zfa_round_incs ~ rd ~ "," ~ rs1 ~ ("," ~ option)? |
+    #inc_name = rv_zfa_cvtmod_incs ~ rd ~ "," ~ rs1 ~ "," ~ option |
+    #inc_name = rv_zfa_mvh_incs ~ rd ~ "," ~ rs1 |
+    #inc_name = rv_zfa_3op_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2
+}
+rv_zfa_fli_incs = @{ ^"fli." ~ hsdq ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zfa_round_incs = @{ (^"froundnx." | ^"fround.") ~ hsdq ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zfa_cvtmod_incs = @{ ^"fcvtmod.w.d" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zfa_mvh_incs = @{ ^"fmvh.x." ~ (^"d" | ^"q") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zfa_3op_incs = @{
+    (
+        (^"fminm." | ^"fmaxm." | ^"fleq." | ^"fltq.") ~ hsdq |
+        ^"fmvp." ~ (^"d" | ^"q") ~ ^".x"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+zfa_fli_const = @{
+    (
+        ("+" | "-")? ~ ^"0x" ~ ASCII_HEX_DIGIT+ ~ ("." ~ ASCII_HEX_DIGIT+)? ~ ^"p" ~ ("+" | "-")? ~ ASCII_DIGIT+ |
+        ("+" | "-")? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? |
+        ("+" )? ~ ^"inf" |
+        ^"min" |
+        ^"nan"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
 
 rvc_instructions = {
     #inc_name = rvc_instructions_load_imm_incs ~ rd ~ "," ~ imm ~ "(" ~ rs1 ~ ")" |

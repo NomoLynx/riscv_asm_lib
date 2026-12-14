@@ -434,7 +434,12 @@ impl AsmProgram {
                 for inc in section.get_all_items_mut() {
                     match inc.get_inc_mut() {
                         Some(n) => {
-                            if n.inc_extensions_and_type != BasicInstructionExtensions::RvZcInstructions
+                            if !matches!(
+                                n.inc_extensions_and_type,
+                                BasicInstructionExtensions::RvZcInstructions
+                                    | BasicInstructionExtensions::RvVInstructions
+                                    | BasicInstructionExtensions::RvZfaInstructions
+                            )
                                 && n.get_op_code()? == OpCode::Addi
                                 && n.imm_to_u32()? == 0
                             {
@@ -1047,7 +1052,12 @@ impl AsmProgram {
     fn set_compact_elf_flag(&self, elf_file:&mut ElfFile) -> Result<(), AsmError> {
         for item in self.get_text_section_items() {
             if let Some(inc) = item.get_inc() {
-                if !inc.is_generate || inc.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
+                if !inc.is_generate
+                    || matches!(
+                        inc.inc_extensions_and_type,
+                        BasicInstructionExtensions::RvVInstructions | BasicInstructionExtensions::RvZfaInstructions
+                    )
+                {
                     continue;
                 }
                 if inc.inc_extensions_and_type == BasicInstructionExtensions::RvZcInstructions
@@ -1448,6 +1458,9 @@ impl AsmProgram {
         }
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvZcInstructions {
             return super::zc_instructions::emit(inc);
+        }
+        if inc.inc_extensions_and_type == BasicInstructionExtensions::RvZfaInstructions {
+            return super::zfa_instructions::emit(inc, inc_offset);
         }
 
         // debug_string(format!("Generate binary for {inc:?} @ 0x{:x}", item.offset));

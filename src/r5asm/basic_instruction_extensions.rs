@@ -4,6 +4,7 @@ use rust_macro::GenIsEnumVariant;
 pub enum BasicInstructionExtensions {
     BaseIntegerInstructions,
     RvZcInstructions,
+    RvZfaInstructions,
     RvcInstructions,
     Rv64128,
     RvzbbInstructions,
@@ -30,6 +31,7 @@ impl BasicInstructionExtensions {
         match s.to_lowercase().as_str() {
             "base_integer_instructions" => Some(Self::BaseIntegerInstructions),
             "rv_zc_instructions" => Some(Self::RvZcInstructions),
+            "rv_zfa_instructions" => Some(Self::RvZfaInstructions),
             "rvc_instructions" => Some(Self::RvcInstructions),
             "rv_64_128" => Some(Self::Rv64128),
             "rv_zbb_instructions" => Some(Self::RvzbbInstructions),
@@ -58,6 +60,7 @@ impl std::fmt::Debug for BasicInstructionExtensions {
         let s = match self {
             Self::BaseIntegerInstructions => "BaseInteger",
             Self::RvZcInstructions => "RVZc",
+            Self::RvZfaInstructions => "RVZfa",
             Self::PseudoInstructions => "Pseudo",
             Self::Rv32aInstructions => "RV32",
             Self::Rv64128 => "RV64_128",
