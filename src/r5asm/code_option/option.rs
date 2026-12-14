@@ -15,6 +15,10 @@ pub struct CodeOption {
     zcmt_text_words: bool,
     zilsd_enabled: bool,
     zclsd_enabled: bool,
+    zfinx_enabled: bool,
+    zdinx_enabled: bool,
+    zhinx_enabled: bool,
+    zhinxmin_enabled: bool,
     operation: Option<OptionOperation>,
 }
 
@@ -36,6 +40,22 @@ impl CodeOption {
                 self.zclsd_enabled = true;
                 self.zilsd_enabled = true;
             }
+            if ext == Ext::Zfinx {
+                self.zfinx_enabled = true;
+            }
+            if ext == Ext::Zdinx {
+                self.zdinx_enabled = true;
+                self.zfinx_enabled = true;
+            }
+            if ext == Ext::Zhinx {
+                self.zhinx_enabled = true;
+                self.zhinxmin_enabled = true;
+                self.zfinx_enabled = true;
+            }
+            if ext == Ext::Zhinxmin {
+                self.zhinxmin_enabled = true;
+                self.zfinx_enabled = true;
+            }
         } else {
             self.explicit.remove(ext);
             if ext == Ext::Zcmt {
@@ -46,6 +66,21 @@ impl CodeOption {
             }
             if ext == Ext::Zclsd {
                 self.zclsd_enabled = false;
+            }
+            if ext == Ext::Zfinx {
+                self.zfinx_enabled = false;
+                self.zdinx_enabled = false;
+                self.zhinx_enabled = false;
+                self.zhinxmin_enabled = false;
+            }
+            if ext == Ext::Zdinx {
+                self.zdinx_enabled = false;
+            }
+            if ext == Ext::Zhinx {
+                self.zhinx_enabled = false;
+            }
+            if ext == Ext::Zhinxmin && !self.zhinx_enabled {
+                self.zhinxmin_enabled = false;
             }
         }
     }
@@ -60,6 +95,22 @@ impl CodeOption {
 
     pub fn has_zclsd(&self) -> bool {
         self.zclsd_enabled
+    }
+
+    pub fn has_zfinx(&self) -> bool {
+        self.zfinx_enabled
+    }
+
+    pub fn has_zdinx(&self) -> bool {
+        self.zdinx_enabled
+    }
+
+    pub fn has_zhinx(&self) -> bool {
+        self.zhinx_enabled
+    }
+
+    pub fn has_zhinxmin(&self) -> bool {
+        self.zhinxmin_enabled
     }
 
     pub fn recompute(&mut self, xlen: u8) {
@@ -109,6 +160,10 @@ impl CodeOption {
             zcmt_text_words: false,
             zilsd_enabled: false,
             zclsd_enabled: false,
+            zfinx_enabled: false,
+            zdinx_enabled: false,
+            zhinx_enabled: false,
+            zhinxmin_enabled: false,
             operation: None,
         }
     }
@@ -139,6 +194,10 @@ impl Add for CodeOption {
         result.zcmt_text_words |= other.zcmt_text_words;
         result.zilsd_enabled |= other.zilsd_enabled;
         result.zclsd_enabled |= other.zclsd_enabled;
+        result.zfinx_enabled |= other.zfinx_enabled;
+        result.zdinx_enabled |= other.zdinx_enabled;
+        result.zhinx_enabled |= other.zhinx_enabled;
+        result.zhinxmin_enabled |= other.zhinxmin_enabled;
         result.operation = other.operation;
         result
     }
