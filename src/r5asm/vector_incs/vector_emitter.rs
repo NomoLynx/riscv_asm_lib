@@ -216,7 +216,11 @@ fn try_emit_memory(inc: &Instruction, regs: &Register, name: &str, offset: usize
     let Some((is_load, nf, mop, eew_s)) = parsed else {
         return Ok(None);
     };
-    let Some(width) = eew_code(eew_s) else {
+    let (eew_clean, is_ff) = match eew_s.strip_suffix("ff") {
+        Some(clean) if is_load && mop == 0 => (clean, true),
+        _ => (eew_s, false),
+    };
+    let Some(width) = eew_code(eew_clean) else {
         return Ok(None);
     };
     let vm = parse_vm_bit(inc, name, true)?;
@@ -224,9 +228,15 @@ fn try_emit_memory(inc: &Instruction, regs: &Register, name: &str, offset: usize
     if is_load && vm == 0 && vd == 0 {
         return Err(invalid(format!("masked vector load '{name}' cannot write v0")));
     }
+    if vd + nf >= 32 {
+        return Err(invalid(format!(
+            "'{name}' segment register group v{vd}..v{} exceeds v31",
+            vd + nf
+        )));
+    }
     let rs1 = parse_xreg(inc, regs, 1)?;
     let aux = match mop {
-        0 => 0,
+        0 => if is_ff { 16 } else { 0 },
         2 => parse_xreg(inc, regs, 2)?,
         1 | 3 => parse_vreg(inc, regs, 2, true)?,
         _ => unreachable!(),
@@ -304,6 +314,17 @@ fn opmv_funct6(op: &str) -> Option<(u32, bool)> {
         "vnmsub" => Some((0x2B, true)),
         "vmacc" => Some((0x2D, true)),
         "vnmsac" => Some((0x2F, true)),
+        "vwaddu" => Some((0x30, false)),
+        "vwadd" => Some((0x31, false)),
+        "vwsubu" => Some((0x32, false)),
+        "vwsub" => Some((0x33, false)),
+        "vwmulu" => Some((0x38, false)),
+        "vwmulsu" => Some((0x3A, false)),
+        "vwmul" => Some((0x3B, false)),
+        "vwmaccu" => Some((0x3C, true)),
+        "vwmacc" => Some((0x3D, true)),
+        "vwmaccus" => Some((0x3E, true)),
+        "vwmaccsu" => Some((0x3F, true)),
         _ => None,
     }
 }
@@ -461,6 +482,28 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             }
             return Ok(vec![MachineCode::new(encode_arith(0x3B, vm, vs2, rs1, 5, vd), offset)]);
         }
+        // Chapter 30.12.2 Integer zero/sign extension (VXUNARY0: OPMVV funct6 = 0x12, funct3 = 2)
+        "vzext.vf8" | "vsext.vf8" | "vzext.vf4" | "vsext.vf4" | "vzext.vf2" | "vsext.vf2" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid(format!("masked '{name}' cannot write v0")));
+            }
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            if vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
+            }
+            let selector = match name.as_str() {
+                "vzext.vf8" => 2,
+                "vsext.vf8" => 3,
+                "vzext.vf4" => 4,
+                "vsext.vf4" => 5,
+                "vzext.vf2" => 6,
+                "vsext.vf2" => 7,
+                _ => unreachable!(),
+            };
+            return Ok(vec![MachineCode::new(encode_arith(0x12, vm, vs2, selector, 2, vd), offset)]);
+        }
         // Chapter 32 Zvbb unary .v operations (OPMVV funct6 = 0x12, funct3 = 2)
         "vbrev8.v" | "vrev8.v" | "vbrev.v" | "vclz.v" | "vctz.v" | "vcpop.v" => {
             let vm = parse_vm_bit(inc, &name, true)?;
@@ -598,23 +641,90 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
     }
 
     // Reduction instructions: vred*.vs vd, vs2, vs1[, v0.t]
+    // Reduction instructions: vred*.vs (OPMVV funct3=2) and vwredsum*.vs (OPIVV funct3=0)
     if name.ends_with(".vs") {
-        let funct6 = match base {
-            "vredsum" => 0x00,
-            "vredand" => 0x01,
-            "vredor" => 0x02,
-            "vredxor" => 0x03,
-            "vredminu" => 0x04,
-            "vredmin" => 0x05,
-            "vredmaxu" => 0x06,
-            "vredmax" => 0x07,
+        let (funct6, funct3) = match base {
+            "vredsum" => (0x00, 2),
+            "vredand" => (0x01, 2),
+            "vredor" => (0x02, 2),
+            "vredxor" => (0x03, 2),
+            "vredminu" => (0x04, 2),
+            "vredmin" => (0x05, 2),
+            "vredmaxu" => (0x06, 2),
+            "vredmax" => (0x07, 2),
+            "vwredsumu" => (0x30, 0),
+            "vwredsum" => (0x31, 0),
             _ => return Err(invalid(format!("unsupported vector reduction '{name}'"))),
         };
         let vm = parse_vm_bit(inc, &name, true)?;
         let vd = parse_vreg(inc, regs, 0, false)?;
         let vs2 = parse_vreg(inc, regs, 1, false)?;
         let vs1 = parse_vreg(inc, regs, 2, false)?;
-        return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, 2, vd), offset)]);
+        return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, funct3, vd), offset)]);
+    }
+
+    // Widening/narrowing .wv / .wx / .wi forms
+    if let Some(op) = name.strip_suffix(".wv") {
+        let vm = parse_vm_bit(inc, &name, true)?;
+        let vd = parse_vreg(inc, regs, 0, false)?;
+        if vm == 0 && vd == 0 {
+            return Err(invalid(format!("masked '{name}' cannot write v0")));
+        }
+        let vs2 = parse_vreg(inc, regs, 1, false)?;
+        let vs1 = parse_vreg(inc, regs, 2, false)?;
+        let (funct6, funct3, forbid_vd_eq_vs1) = match op {
+            "vnsrl" => (0x2C, 0, false),
+            "vnsra" => (0x2D, 0, false),
+            "vnclipu" => (0x2E, 0, false),
+            "vnclip" => (0x2F, 0, false),
+            "vwaddu" => (0x34, 2, true),
+            "vwadd" => (0x35, 2, true),
+            "vwsubu" => (0x36, 2, true),
+            "vwsub" => (0x37, 2, true),
+            _ => return Err(invalid(format!("unsupported .wv instruction '{name}'"))),
+        };
+        if forbid_vd_eq_vs1 && vd == vs1 {
+            return Err(invalid(format!("'{name}' forbids vd overlapping single-width vs1")));
+        }
+        return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, funct3, vd), offset)]);
+    }
+    if let Some(op) = name.strip_suffix(".wx") {
+        let vm = parse_vm_bit(inc, &name, true)?;
+        let vd = parse_vreg(inc, regs, 0, false)?;
+        if vm == 0 && vd == 0 {
+            return Err(invalid(format!("masked '{name}' cannot write v0")));
+        }
+        let vs2 = parse_vreg(inc, regs, 1, false)?;
+        let rs1 = parse_xreg(inc, regs, 2)?;
+        let (funct6, funct3) = match op {
+            "vnsrl" => (0x2C, 4),
+            "vnsra" => (0x2D, 4),
+            "vnclipu" => (0x2E, 4),
+            "vnclip" => (0x2F, 4),
+            "vwaddu" => (0x34, 6),
+            "vwadd" => (0x35, 6),
+            "vwsubu" => (0x36, 6),
+            "vwsub" => (0x37, 6),
+            _ => return Err(invalid(format!("unsupported .wx instruction '{name}'"))),
+        };
+        return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, rs1, funct3, vd), offset)]);
+    }
+    if let Some(op) = name.strip_suffix(".wi") {
+        let vm = parse_vm_bit(inc, &name, true)?;
+        let vd = parse_vreg(inc, regs, 0, false)?;
+        if vm == 0 && vd == 0 {
+            return Err(invalid(format!("masked '{name}' cannot write v0")));
+        }
+        let vs2 = parse_vreg(inc, regs, 1, false)?;
+        let uimm5 = parse_imm_range(inc, &name, 0, 31)?;
+        let funct6 = match op {
+            "vnsrl" => 0x2C,
+            "vnsra" => 0x2D,
+            "vnclipu" => 0x2E,
+            "vnclip" => 0x2F,
+            _ => return Err(invalid(format!("unsupported .wi instruction '{name}'"))),
+        };
+        return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, uimm5, 3, vd), offset)]);
     }
 
     // Mask-register logic: vm*.mm vd, vs2, vs1 (plus legacy vand.mm/vor.mm/vxor.mm)
@@ -653,6 +763,9 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, 0, vd), offset)]);
         }
         if let Some((funct6, is_macc)) = opmv_funct6(op) {
+            if op == "vwmaccus" {
+                return Err(invalid("'vwmaccus' only supports .vx form"));
+            }
             let vm = parse_vm_bit(inc, &name, true)?;
             let vd = parse_vreg(inc, regs, 0, false)?;
             if vm == 0 && vd == 0 {
@@ -663,6 +776,9 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             } else {
                 (parse_vreg(inc, regs, 1, false)?, parse_vreg(inc, regs, 2, false)?)
             };
+            if op.starts_with("vw") && (vd == vs2 || vd == vs1) {
+                return Err(invalid(format!("'{name}' forbids vd overlapping vs1 or vs2")));
+            }
             return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, 2, vd), offset)]);
         }
     }
@@ -692,6 +808,9 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             } else {
                 (parse_vreg(inc, regs, 1, false)?, parse_xreg(inc, regs, 2)?)
             };
+            if op.starts_with("vw") && vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
+            }
             return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, rs1, 6, vd), offset)]);
         }
     }
