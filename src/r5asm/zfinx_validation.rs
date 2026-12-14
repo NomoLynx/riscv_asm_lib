@@ -34,6 +34,39 @@ pub(super) fn validate(
     let lower = inc.get_name().to_ascii_lowercase();
 
     if build_target == 4 {
+        if matches!(
+            lower.as_str(),
+            "lwu"
+                | "addiw"
+                | "sext.w"
+                | "slliw"
+                | "srliw"
+                | "sraiw"
+                | "addw"
+                | "subw"
+                | "sllw"
+                | "srlw"
+                | "sraw"
+                | "mulw"
+                | "divw"
+                | "divuw"
+                | "remw"
+                | "remuw"
+        ) {
+            return Err(invalid(format!(
+                "'{lower}' is RV64-only and not valid for RV32"
+            )));
+        }
+        if matches!(lower.as_str(), "slli" | "srli" | "srai") {
+            if let Ok(raw_imm) = inc.imm_to_i64() {
+                let shamt = if lower == "srai" { raw_imm & !0x400 } else { raw_imm };
+                if !(0..32).contains(&shamt) {
+                    return Err(invalid(format!(
+                        "RV32 '{lower}' shift amount must be in [0,31], got {shamt}"
+                    )));
+                }
+            }
+        }
         for slot in double_fp_operand_slots(&lower, inc).into_iter().flatten() {
             if Register::is_integer_register_name(slot) {
                 let reg_num = regs.get_register_value(Some(slot))?;
