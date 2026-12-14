@@ -14,6 +14,8 @@ mod zc_instructions;
 mod zfa_instructions;
 mod hints_mop_instructions;
 mod ext_atomics_instructions;
+mod zfinx_validation;
+mod sys_cmo_q_instructions;
 #[cfg(test)]
 mod zc_regression_tests;
 #[cfg(test)]
@@ -22,6 +24,10 @@ mod zfa_regression_tests;
 mod hints_mop_regression_tests;
 #[cfg(test)]
 mod ext_atomics_zilsd_regression_tests;
+#[cfg(test)]
+mod zfinx_regression_tests;
+#[cfg(test)]
+mod sys_cmo_q_regression_tests;
 #[cfg(test)]
 mod compact_regression_tests;
 #[cfg(test)]

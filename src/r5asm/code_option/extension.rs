@@ -243,6 +243,7 @@ impl From<&str> for Ext {
             "Zkt" => Ext::Zkt,
             "Zbc" => Ext::Zbc,
             "Zicond" => Ext::Zicond,
+            "Priv" | "priv" => Ext::Zicsr,
             _ => Ext::from_name(&s.to_ascii_lowercase())
                 .unwrap_or_else(|| panic!("Unknown extension: '{}'", s)),
         }

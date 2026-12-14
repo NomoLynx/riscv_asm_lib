@@ -184,8 +184,97 @@ fn vector_rejects_invalid_immediates_masks_overlaps_and_register_classes() {
         "vfncvtbf16.f.f.w v16, v16",
         "vbrev8.v v0, v16, v0.t",
         "vandn.vx v8, v16, f2",
+        "vzext.vf2 v0, v4, v0.t",
+        "vsext.vf4 v8, v8",
+        "vwadd.vv v8, v8, v12",
+        "vwadd.vv v8, v4, v8",
+        "vwadd.vx v8, v8, a1",
+        "vwadd.wv v8, v4, v8",
+        "vwmaccu.vv v8, v8, v12",
+        "vwmaccu.vx v8, a1, v8",
+        "vnsrl.wi v4, v8, 32",
+        "vnsrl.wi v4, v8, -1",
+        "vnclip.wv v0, v8, v4, v0.t",
+        "vle32ff.v v0, (a0), v0.t",
+        "vlseg8e64ff.v v28, (a0)",
     ] {
         assert!(encode_one(invalid_src).is_err(), "expected error on '{invalid_src}'");
+    }
+}
+
+#[test]
+fn vector_ch30_widening_narrowing_ext_and_fault_only_first_encodings_match_spec() {
+    let anchors: &[(&str, u32)] = &[
+        // Section 30.12.2: Integer zero/sign extension
+        ("vzext.vf8 v8, v4", 0x4A41_2457),
+        ("vsext.vf8 v8, v4", 0x4A41_A457),
+        ("vzext.vf4 v8, v4", 0x4A42_2457),
+        ("vsext.vf4 v8, v4", 0x4A42_A457),
+        ("vzext.vf2 v8, v4", 0x4A43_2457),
+        ("vsext.vf2 v8, v4, v0.t", 0x4843_A457),
+        // Section 30.11.2: Widening add/sub (.vv, .vx, .wv, .wx; note vd == vs2 allowed on .wv/.wx)
+        ("vwaddu.vv v8, v4, v6", 0xC243_2457),
+        ("vwaddu.vx v8, v4, x10", 0xC245_6457),
+        ("vwaddu.wv v8, v8, v6", 0xD283_2457),
+        ("vwaddu.wx v8, v8, x10", 0xD285_6457),
+        ("vwadd.vv v8, v4, v6", 0xC643_2457),
+        ("vwadd.vx v8, v4, x10", 0xC645_6457),
+        ("vwadd.wv v8, v4, v6", 0xD643_2457),
+        ("vwadd.wx v8, v4, x10", 0xD645_6457),
+        ("vwsubu.vv v8, v4, v6", 0xCA43_2457),
+        ("vwsubu.vx v8, v4, x10", 0xCA45_6457),
+        ("vwsubu.wv v8, v4, v6", 0xDA43_2457),
+        ("vwsubu.wx v8, v4, x10", 0xDA45_6457),
+        ("vwsub.vv v8, v4, v6", 0xCE43_2457),
+        ("vwsub.vx v8, v4, x10", 0xCE45_6457),
+        ("vwsub.wv v8, v4, v6", 0xDE43_2457),
+        ("vwsub.wx v8, v4, x10", 0xDE45_6457),
+        // Section 30.11.10 & 30.11.13: Widening mul & macc (MACC operand order: vd, vs1/rs1, vs2)
+        ("vwmulu.vv v8, v4, v6", 0xE243_2457),
+        ("vwmulu.vx v8, v4, x10", 0xE245_6457),
+        ("vwmulsu.vv v8, v4, v6", 0xEA43_2457),
+        ("vwmulsu.vx v8, v4, x10", 0xEA45_6457),
+        ("vwmul.vv v8, v4, v6", 0xEE43_2457),
+        ("vwmul.vx v8, v4, x10", 0xEE45_6457),
+        ("vwmaccu.vv v8, v6, v4", 0xF243_2457),
+        ("vwmaccu.vx v8, x10, v4", 0xF245_6457),
+        ("vwmacc.vv v8, v6, v4", 0xF643_2457),
+        ("vwmacc.vx v8, x10, v4", 0xF645_6457),
+        ("vwmaccus.vx v8, x10, v4", 0xFA45_6457),
+        ("vwmaccsu.vv v8, v6, v4", 0xFE43_2457),
+        ("vwmaccsu.vx v8, x10, v4", 0xFE45_6457),
+        // Section 30.11.7 & 30.12.5: Narrowing shifts & fixed-point clips
+        ("vnsrl.wv v4, v8, v6", 0xB283_0257),
+        ("vnsrl.wx v4, v8, x10", 0xB285_4257),
+        ("vnsrl.wi v4, v8, 17", 0xB288_B257),
+        ("vnsra.wv v4, v8, v6", 0xB683_0257),
+        ("vnsra.wx v4, v8, x10", 0xB685_4257),
+        ("vnsra.wi v4, v8, 17", 0xB688_B257),
+        ("vnclipu.wv v4, v8, v6", 0xBA83_0257),
+        ("vnclipu.wx v4, v8, x10", 0xBA85_4257),
+        ("vnclipu.wi v4, v8, 17", 0xBA88_B257),
+        ("vnclip.wv v4, v8, v6", 0xBE83_0257),
+        ("vnclip.wx v4, v8, x10", 0xBE85_4257),
+        ("vnclip.wi v4, v8, 17", 0xBE88_B257),
+        // Section 30.14.2: Widening integer sum reductions (OPIVV funct3 = 0)
+        ("vwredsumu.vs v8, v4, v6", 0xC243_0457),
+        ("vwredsum.vs v8, v4, v6, v0.t", 0xC443_0457),
+        // Section 30.7.7 & 30.8.1: Fault-only-first unit-stride & segment loads (lumop = 16)
+        ("vle8ff.v v4, (x10)", 0x0305_0207),
+        ("vle16ff.v v4, (x10)", 0x0305_5207),
+        ("vle32ff.v v4, (x10)", 0x0305_6207),
+        ("vle64ff.v v4, (x10), v0.t", 0x0105_7207),
+        ("vlseg2e8ff.v v4, (x10)", 0x2305_0207),
+        ("vlseg8e64ff.v v8, (x10)", 0xE305_7407),
+        // High-NF e64 segment loads/stores
+        ("vlseg5e64.v v8, (x10)", 0x8205_7407),
+        ("vsseg8e64.v v8, (x10)", 0xE205_7427),
+        ("vlsseg5e64.v v8, (x10), x11", 0x8AB5_7407),
+        ("vssseg8e64.v v8, (x10), x11", 0xEAB5_7427),
+    ];
+    for (src, expected) in anchors {
+        let actual = encode_one(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert_eq!(actual, *expected, "encoding mismatch on '{src}': got 0x{actual:08x}, expected 0x{expected:08x}");
     }
 }
 

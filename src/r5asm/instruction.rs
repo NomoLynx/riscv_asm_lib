@@ -160,6 +160,7 @@ impl Instruction {
             "fence" => Some("255".to_string()),    // 0x0ff: fm=0, pred=iorw, succ=iorw
             "fence.tso" => Some("2099".to_string()), // 0x833: fm=0b1000, pred=rw, succ=rw
             "fence.i" => Some("0".to_string()),    // 0x000
+            "ebreak" => Some("1".to_string()),     // 0x001: SYSTEM EBREAK
             "clz" => Some("1536".to_string()),     // 0b011000000000
             "ctz" => Some("1537".to_string()),     // 0b011000000001
             "cpop" => Some("1538".to_string()),    // 0b011000000010
@@ -675,6 +676,24 @@ impl Instruction {
                     | "rolw"
                     | "rorw"
                     | "roriw"
+                    | "fcvt.l.s"
+                    | "fcvt.lu.s"
+                    | "fcvt.s.l"
+                    | "fcvt.s.lu"
+                    | "fcvt.l.d"
+                    | "fcvt.lu.d"
+                    | "fcvt.d.l"
+                    | "fcvt.d.lu"
+                    | "fcvt.l.h"
+                    | "fcvt.lu.h"
+                    | "fcvt.h.l"
+                    | "fcvt.h.lu"
+                    | "fcvt.l.q"
+                    | "fcvt.lu.q"
+                    | "fcvt.q.l"
+                    | "fcvt.q.lu"
+                    | "fmv.x.d"
+                    | "fmv.d.x"
             );
         let rv128_only = extention_type == BasicInstructionExtensions::Rv64a128aInstructions
             && lower_name.ends_with(".q");
@@ -694,6 +713,7 @@ impl Instruction {
                 | BasicInstructionExtensions::RvZfaInstructions
                 | BasicInstructionExtensions::RvHintsMopInstructions
                 | BasicInstructionExtensions::RvExtAtomicsInstructions
+                | BasicInstructionExtensions::RvSysCmoQInstructions
         ) {
             InstructionTypes::UnKnown
         } else {
@@ -719,6 +739,17 @@ impl Instruction {
                 }
                 if extention_type == BasicInstructionExtensions::RvExtAtomicsInstructions {
                     let mut instruction = super::ext_atomics_instructions::parse(&extension_inc, *config.get_build_target())?;
+                    instruction.source_ranges.name = inc_name_location;
+                    return Ok(vec![instruction]);
+                }
+                if extention_type == BasicInstructionExtensions::RvSysCmoQInstructions {
+                    let parse_node = extension_inc
+                        .clone()
+                        .into_inner()
+                        .next()
+                        .filter(|p| p.as_rule() == Rule::rv_sys_vm_fence_line)
+                        .unwrap_or(extension_inc);
+                    let mut instruction = super::sys_cmo_q_instructions::parse(&parse_node, *config.get_build_target())?;
                     instruction.source_ranges.name = inc_name_location;
                     return Ok(vec![instruction]);
                 }
@@ -2512,6 +2543,7 @@ impl Instruction {
             BasicInstructionExtensions::RvVInstructions
                 | BasicInstructionExtensions::RvZfaInstructions
                 | BasicInstructionExtensions::RvExtAtomicsInstructions
+                | BasicInstructionExtensions::RvSysCmoQInstructions
         ) {
             Ok(4)
         }
