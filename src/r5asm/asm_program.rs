@@ -1494,6 +1494,8 @@ impl AsmProgram {
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvExtAtomicsInstructions {
             return super::ext_atomics_instructions::emit(inc, inc_offset);
         }
+        let code_option = self.calculate_options();
+        super::zfinx_validation::validate(inc, regs, build_target, &code_option)?;
 
         // debug_string(format!("Generate binary for {inc:?} @ 0x{:x}", item.offset));
         let op_code = inc.get_op_code()?;
