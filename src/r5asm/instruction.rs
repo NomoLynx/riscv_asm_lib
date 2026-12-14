@@ -690,7 +690,10 @@ impl Instruction {
         let inc_name_location = Self::get_inc_name_range(&extension_inc);
         let inc_type = if matches!(
             extention_type,
-            BasicInstructionExtensions::RvVInstructions | BasicInstructionExtensions::RvZfaInstructions
+            BasicInstructionExtensions::RvVInstructions
+                | BasicInstructionExtensions::RvZfaInstructions
+                | BasicInstructionExtensions::RvHintsMopInstructions
+                | BasicInstructionExtensions::RvExtAtomicsInstructions
         ) {
             InstructionTypes::UnKnown
         } else {
@@ -706,6 +709,16 @@ impl Instruction {
                 }
                 if extention_type == BasicInstructionExtensions::RvZfaInstructions {
                     let mut instruction = super::zfa_instructions::parse(&extension_inc, *config.get_build_target())?;
+                    instruction.source_ranges.name = inc_name_location;
+                    return Ok(vec![instruction]);
+                }
+                if extention_type == BasicInstructionExtensions::RvHintsMopInstructions {
+                    let mut instruction = super::hints_mop_instructions::parse(&extension_inc, *config.get_build_target())?;
+                    instruction.source_ranges.name = inc_name_location;
+                    return Ok(vec![instruction]);
+                }
+                if extention_type == BasicInstructionExtensions::RvExtAtomicsInstructions {
+                    let mut instruction = super::ext_atomics_instructions::parse(&extension_inc, *config.get_build_target())?;
                     instruction.source_ranges.name = inc_name_location;
                     return Ok(vec![instruction]);
                 }
@@ -2491,9 +2504,14 @@ impl Instruction {
         else if self.is_pseodu_inc() {
             Ok(4 * 2)   //  return as 2 instruction size
         }
+        else if self.inc_extensions_and_type == BasicInstructionExtensions::RvHintsMopInstructions {
+            Ok(super::hints_mop_instructions::size_bytes(self))
+        }
         else if matches!(
             self.inc_extensions_and_type,
-            BasicInstructionExtensions::RvVInstructions | BasicInstructionExtensions::RvZfaInstructions
+            BasicInstructionExtensions::RvVInstructions
+                | BasicInstructionExtensions::RvZfaInstructions
+                | BasicInstructionExtensions::RvExtAtomicsInstructions
         ) {
             Ok(4)
         }

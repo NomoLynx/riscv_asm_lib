@@ -533,6 +533,10 @@ impl Directive {
         &self.inc_name
     }
 
+    pub fn get_parameters(&self) -> &[String] {
+        &self.parameters
+    }
+
     /// true when the directive defines raw data bytes and should stay in data-like sections.
     pub fn is_data_definition_directive(&self) -> bool {
         matches!(

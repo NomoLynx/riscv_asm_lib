@@ -129,6 +129,8 @@ instruction = { basic_instructions | pseudoinstructions }
 basic_instructions = { 
     rv_zc_instructions |        //Zc code-size reduction (Zcb, Zcmp, Zcmt)
     rv_zfa_instructions |       //Zfa additional floating-point extension
+    rv_hints_mop_instructions | //Zicntr, Zihintntl, Zimop, Zcmop
+    rv_ext_atomics_instructions | //Zacas, Zabha, Zalasr
     rv_k_crypto_instructions |  //K crypto extensions (supported subset)
     rv_zbb_instructions |       //Zbb extension
     rv_zbs_instructions |       //Zbs extension
@@ -166,8 +168,7 @@ base_integer_instructions = {
     #inc_name = base_integer_instructions_jal ~ rd ~ ("," ~ rs1)? ~ "," ~ imm |               //jump
     #inc_name = base_integer_instructions_fence_inc ~ fence_iorw ~ "," ~ fence_iorw |
     #inc_name = base_integer_instructions_syc_incs |                             //synch
-    #inc_name = base_integer_instructions_system_call_incs |                              //system call
-    #inc_name = base_integer_instructions_counters_incs ~ rd  //counters   
+    #inc_name = base_integer_instructions_system_call_incs                       //system call
 }
 
 base_integer_instructions_load_incs = { ^"lbu" | ^"lb" | ^"lhu" | ^"lh" | ^"lw" }
@@ -195,7 +196,42 @@ fence_iorw = @{
     ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
 }
 base_integer_instructions_system_call_incs = { ^"scall" | ^"sbreak" }
-base_integer_instructions_counters_incs = { (^"rdcycleh" | ^"rdcycle" | ^"rdtimeh" | ^"rdtime" | ^"rdinstreth" | ^"rdinstret") }
+
+rv_hints_mop_instructions = {
+    #inc_name = rv_zicntr_read_incs ~ rd |
+    #inc_name = rv_zimop_rr_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 |
+    #inc_name = rv_zimop_r_incs ~ rd ~ "," ~ rs1 |
+    #inc_name = rv_zihintntl_zcmop_incs
+}
+rv_zicntr_read_incs = @{
+    (^"rdinstreth" | ^"rdinstret" | ^"rdcycleh" | ^"rdcycle" | ^"rdtimeh" | ^"rdtime") ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_zimop_rr_incs = @{ ^"mop.rr." ~ ASCII_DIGIT+ ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zimop_r_incs = @{ ^"mop.r." ~ ASCII_DIGIT+ ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_zihintntl_zcmop_incs = @{
+    (
+        (^"c.ntl." | ^"ntl.") ~ (^"pall" | ^"p1" | ^"s1" | ^"all") |
+        ^"c.mop." ~ ASCII_DIGIT+
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+
+rv_ext_atomics_instructions = {
+    #inc_name = rv_ext_atomics_zalasr_incs ~ rd ~ "," ~ (atomic_mem_addr | rs1) ~ ("," ~ option)? |
+    #inc_name = rv_ext_atomics_rmw_incs ~ rd ~ "," ~ rs2 ~ "," ~ atomic_mem_addr ~ ("," ~ option)? |
+    #inc_name = rv_ext_atomics_rmw_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ ("," ~ option)?
+}
+rv_ext_atomics_zalasr_incs = @{
+    (
+        (^"lb" | ^"lh" | ^"lw" | ^"ld") ~ (^".aqrl" | ^".aq") |
+        (^"sb" | ^"sh" | ^"sw" | ^"sd") ~ (^".aqrl" | ^".rl")
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_ext_atomics_rmw_incs = @{
+    (
+        ^"amocas." ~ (^"b" | ^"h" | ^"w" | ^"d" | ^"q") |
+        (^"amoadd." | ^"amoswap." | ^"amoxor." | ^"amoand." | ^"amoor." | ^"amominu." | ^"amomaxu." | ^"amomin." | ^"amomax.") ~ (^"b" | ^"h")
+    ) ~ atomic_order_suffix? ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
 
 rv_zc_instructions = {
     #inc_name = rv_zc_memory ~ rd ~ "," ~ integer ~ "(" ~ rs1 ~ ")" |
