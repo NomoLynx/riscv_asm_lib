@@ -160,6 +160,7 @@ impl Instruction {
             "fence" => Some("255".to_string()),    // 0x0ff: fm=0, pred=iorw, succ=iorw
             "fence.tso" => Some("2099".to_string()), // 0x833: fm=0b1000, pred=rw, succ=rw
             "fence.i" => Some("0".to_string()),    // 0x000
+            "ebreak" => Some("1".to_string()),     // 0x001: SYSTEM EBREAK
             "clz" => Some("1536".to_string()),     // 0b011000000000
             "ctz" => Some("1537".to_string()),     // 0b011000000001
             "cpop" => Some("1538".to_string()),    // 0b011000000010

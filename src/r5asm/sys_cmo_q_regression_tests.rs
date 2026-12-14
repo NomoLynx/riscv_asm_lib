@@ -47,6 +47,8 @@ cbo.zero 0(x28)
 prefetch.i 0(x5)
 prefetch.r 64(x6)
 prefetch.w -64(x7)
+ecall
+ebreak
 mret
 sret
 mnret
@@ -77,6 +79,8 @@ csrrs x6, senvcfg, x0";
             (0x000 << 20) | (5 << 15) | 0x6013,
             ((0x040 | 1) << 20) | (6 << 15) | 0x6013,
             ((0xFC0 | 3) << 20) | (7 << 15) | 0x6013,
+            0x0000_0073,
+            0x0010_0073,
             0x3020_0073,
             0x1020_0073,
             0x7020_0073,
