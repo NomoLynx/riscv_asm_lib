@@ -9,6 +9,7 @@ pub(crate) mod text_section;
 pub(crate) mod rodata_section;
 pub(crate) mod data_section;
 pub(crate) mod note_section;
+pub(crate) mod static_symtab;
 pub mod program_header;
 pub mod section_type;
 

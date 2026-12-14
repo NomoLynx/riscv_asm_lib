@@ -256,6 +256,115 @@ impl AsmProgram {
             .any(|x| x.contains_global_directive())
     }
 
+    fn validate_htif_compatibility(&self, config: &CodeGenConfiguration) -> Result<(), AsmError> {
+        let linker_cfg = config.get_linker_config();
+        if !linker_cfg.get_enable_htif() {
+            return Ok(());
+        }
+        if linker_cfg.get_is_build_lib() {
+            return Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                "HTIF protocol cannot be enabled when building a shared library (is_build_lib = true)".to_string(),
+            ));
+        }
+        if !linker_cfg.get_needed_libs().is_empty() {
+            return Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                "HTIF protocol cannot be combined with dynamic needed_libs".to_string(),
+            ));
+        }
+        if self.contains_external_symbol() {
+            return Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                "HTIF protocol supports static bare-metal executables only and cannot be combined with .extern symbols".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Ensure `.data` exists and contains 64-byte-aligned, 8-byte zero-initialized `tohost` and `fromhost` symbols.
+    pub(crate) fn ensure_htif_data_symbols(&mut self) -> Result<(), AsmError> {
+        let mut missing: Vec<&'static str> = Vec::new();
+        for sym in ["tohost", "fromhost"] {
+            let mut data_count = 0usize;
+            for section in &self.sections {
+                for item in section.get_all_items() {
+                    if item.get_label().map(|s| s.as_str()) == Some(sym) {
+                        if section.get_section_type() != SectionType::Data {
+                            return Err(AsmError::GeneralError(
+                                (file!(), line!()).into(),
+                                format!(
+                                    "HTIF symbol '{sym}' must be defined in .data section, found in {}",
+                                    section.get_section_type().generate_code_string()
+                                ),
+                            ));
+                        }
+                        data_count += 1;
+                    }
+                }
+            }
+            if data_count > 1 {
+                return Err(AsmError::GeneralError(
+                    (file!(), line!()).into(),
+                    format!("HTIF symbol '{sym}' is defined multiple times in .data section"),
+                ));
+            }
+            if data_count == 0 {
+                missing.push(sym);
+            }
+        }
+
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        let data_idx = match self
+            .sections
+            .iter()
+            .rposition(|s| s.get_section_type() == SectionType::Data)
+        {
+            Some(idx) => idx,
+            None => {
+                self.sections.push(Section::new_empty_data_section());
+                self.sections.len() - 1
+            }
+        };
+
+        let data_section = &mut self.sections[data_idx];
+        let items = data_section.get_all_items_mut();
+        for sym in missing {
+            items.push(SectionItem2::new(
+                0,
+                SectionItem::Directive(Directive::new(".align", vec!["6".to_string()]).unwrap()),
+            ));
+            items.push(SectionItem2::new(0, SectionItem::new_label(sym)));
+            items.push(SectionItem2::new(
+                0,
+                SectionItem::Directive(Directive::new(".globl", vec![sym.to_string()]).unwrap()),
+            ));
+            items.push(SectionItem2::new(
+                0,
+                SectionItem::Directive(
+                    Directive::new(".type", vec![sym.to_string(), "@object".to_string()]).unwrap(),
+                ),
+            ));
+            items.push(SectionItem2::new(
+                0,
+                SectionItem::Directive(Directive::new(".dword", vec!["0".to_string()]).unwrap()),
+            ));
+            items.push(SectionItem2::new(
+                0,
+                SectionItem::Directive(
+                    Directive::new(".size", vec![sym.to_string(), "8".to_string()]).unwrap(),
+                ),
+            ));
+        }
+        data_section.update_item_offset()?;
+        data_section.create_label_and_offset_table();
+
+        Ok(())
+    }
+
     /// perform replace equal value, pseudo code to real inc, and replace label in jal
     pub (crate) fn second_round(&mut self, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
         let optimize_compact = config.get_optimize_to_compact_code() || unsafe { super::OPTIMIZE_TO_COMPACT_CODE };
@@ -263,6 +372,10 @@ impl AsmProgram {
     }
 
     pub (crate) fn second_round_with_compact(&mut self, config:&mut CodeGenConfiguration, optimize_compact:bool) -> Result<(), AsmError> {
+        if config.get_linker_config().get_enable_htif() {
+            self.validate_htif_compatibility(config)?;
+            self.ensure_htif_data_symbols()?;
+        }
         let equals = self.get_equals();
         let regs = Register::new();
         for section in self.sections.iter_mut() {
@@ -811,7 +924,7 @@ impl AsmProgram {
                             //debug_string(format!("Directive Generation: {n:?} => {data:?} @ {offset}/0x{offset:X}"));
                             data_bin.push(data)
                         }
-                        else {
+                        else if directive.is_data_definition_directive() {
                             warn_string(format!("ignore generating machine code from {n:?} @ {offset}/0x{offset:X}"));
                         }
                     }
@@ -1138,6 +1251,16 @@ impl AsmProgram {
         let offset = (segment_headers.len() * ProgramHeader::SERIALIZED_SIZE) as u64 + ELFHeader::SERIALIZED_SIZE as u64; // after all program headers
         elf_file.add_note_section(config.get_note_section().clone(), offset);
 
+        let labels = self.get_labels()?;
+        let has_htif_pair = labels.get("tohost").is_some() && labels.get("fromhost").is_some();
+        if config.get_linker_config().get_enable_htif() || has_htif_pair {
+            super::elf_section::static_symtab::attach_static_symtab(
+                &mut elf_file,
+                self,
+                *config.get_build_target() == 4,
+            )?;
+        }
+
         elf_file.save_md_file("linker_debug.md").unwrap();
         Ok(elf_file)
     }
@@ -1260,12 +1383,23 @@ impl AsmProgram {
         self.contains_global_directive()
     }
 
+    fn need_dynamic_structure_with_config(&self, config: &CodeGenConfiguration) -> bool {
+        if config.get_linker_config().get_enable_htif() {
+            return false;
+        }
+        self.need_dynamic_structure()
+    }
+
     /// update virtual addresses for parse-only flow.
     /// - non-dynamic program: keep the historical text base pc = 100
     /// - dynamic program: build a temporary dynamic structure so external symbols
     ///   can be resolved to PLT virtual addresses
     pub (crate) fn update_virtual_address_for_parse(&mut self, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
-        if self.need_dynamic_structure() {
+        if config.get_linker_config().get_enable_htif() {
+            self.validate_htif_compatibility(config)?;
+            self.ensure_htif_data_symbols()?;
+        }
+        if self.need_dynamic_structure_with_config(config) {
             let mut dynamic_structure = ELFDynamicStructure::default();
             dynamic_structure.insert_required_libs_from_linker_config(config.get_linker_config());
             dynamic_structure.insert_external_functions(self, config);
@@ -1328,32 +1462,26 @@ impl AsmProgram {
         let elf_file = self.generate_non_dynamic_elf(code_bin, &segment_headers, config)?;
         // debug_string(format!("No external symbol found, generate a non-dynamic elf file\r\n"));
 
-        let is_elf32 = *config.get_build_target() == 4;
-        let mut bytes = if is_elf32 {
+        if *config.get_build_target() == 4 {
             elf_file.to_bytes32().map_err(|error|
-                AsmError::GeneralError((file!(), line!()).into(), error))?
+                AsmError::GeneralError((file!(), line!()).into(), error))
         } else {
-            elf_file.to_bytes()
-        };
-        let labels = self.get_labels()?;
-        if let (Some(tohost), Some(fromhost)) = (labels.get("tohost"), labels.get("fromhost")) {
-            super::sys_cmo_q_instructions::append_htif_symtab(
-                &mut bytes,
-                is_elf32,
-                tohost.get_offset() as u64,
-                fromhost.get_offset() as u64,
-            );
+            Ok(elf_file.to_bytes())
         }
-        Ok(bytes)
     }
 
     /// this is the linker function and it generates the binary
     pub (crate) fn generate_binary(&mut self, config:&mut CodeGenConfiguration) -> Result<Vec<u8>, AsmError> {
-        if *config.get_build_target() == 4 && self.need_dynamic_structure() {
+        if config.get_linker_config().get_enable_htif() {
+            self.validate_htif_compatibility(config)?;
+            self.ensure_htif_data_symbols()?;
+        }
+        let need_dynamic = self.need_dynamic_structure_with_config(config);
+        if *config.get_build_target() == 4 && need_dynamic {
             return Err(AsmError::GeneralError((file!(), line!()).into(),
                 "RV32 output currently supports static executables only".to_string()));
         }
-        if self.need_dynamic_structure() {
+        if need_dynamic {
             self.generate_binary_with_dynamic_structure(config)
         } else {
             self.generate_binary_without_dynamic_structure(config)
