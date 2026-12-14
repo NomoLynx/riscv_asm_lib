@@ -189,6 +189,7 @@ impl Register {
         from_abi.insert("SIE", 0x104);
         from_abi.insert("STVEC", 0x105);
         from_abi.insert("SCOUNTEREN", 0x106);
+        from_abi.insert("SENVCFG", 0x10A);
 
         from_abi.insert("SSCRATCH", 0x140);
         from_abi.insert("SEPC", 0x141);
@@ -206,8 +207,10 @@ impl Register {
         from_abi.insert("MIE", 0x304);
         from_abi.insert("MTVEC", 0x305);
         from_abi.insert("MCOUNTEREN", 0x306);
+        from_abi.insert("MENVCFG", 0x30A);
         from_abi.insert("MSTATUSH", 0x310);
         from_abi.insert("MSSTATUSH", 0x310);
+        from_abi.insert("MENVCFGH", 0x31A);
 
         from_abi.insert("MCOUNTINHIBIT", 0x320);
 

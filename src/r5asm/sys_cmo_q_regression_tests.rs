@@ -1,0 +1,203 @@
+use super::{assembler::parse_asm, code_gen_config::CodeGenConfiguration};
+
+fn build_elf(src: &str, target: u8) -> Result<Vec<u8>, String> {
+    let mut cfg = CodeGenConfiguration::default();
+    cfg.set_build_target(target);
+    cfg.get_linker_config_mut().set_xlen(target * 8);
+    let mut program = parse_asm(src, &mut cfg).map_err(|e| format!("{e:?}"))?;
+    program.second_round(&mut cfg).map_err(|e| format!("{e:?}"))?;
+    program.third_round().map_err(|e| format!("{e:?}"))?;
+    program.generate_binary(&mut cfg).map_err(|e| format!("{e:?}"))
+}
+
+fn text_words(src: &str, target: u8) -> Vec<u32> {
+    let body = format!(".text\n_start:\n{src}\n");
+    let elf = build_elf(&body, target).unwrap_or_else(|e| panic!("assemble failed: {e}\n{body}"));
+    let phoff = if target == 4 {
+        u32::from_le_bytes(elf[28..32].try_into().unwrap()) as usize
+    } else {
+        u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize
+    };
+    let (file_off, filesz) = if target == 4 {
+        (
+            u32::from_le_bytes(elf[phoff + 4..phoff + 8].try_into().unwrap()) as usize,
+            u32::from_le_bytes(elf[phoff + 16..phoff + 20].try_into().unwrap()) as usize,
+        )
+    } else {
+        (
+            u64::from_le_bytes(elf[phoff + 8..phoff + 16].try_into().unwrap()) as usize,
+            u64::from_le_bytes(elf[phoff + 32..phoff + 40].try_into().unwrap()) as usize,
+        )
+    };
+    elf[file_off..file_off + filesz]
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect()
+}
+
+#[test]
+fn encodes_zawrs_cmo_and_privileged_system_instructions() {
+    let asm = "\
+wrs.nto
+wrs.sto
+cbo.inval (x5)
+cbo.clean 0(x6)
+cbo.flush (x7)
+cbo.zero 0(x28)
+prefetch.i 0(x5)
+prefetch.r 64(x6)
+prefetch.w -64(x7)
+mret
+sret
+mnret
+wfi
+sfence.vma
+t0:
+sfence.vma x5
+sfence.vma x5, x6
+sinval.vma x7, x28
+sfence.w.inval
+sfence.inval.ir
+hfence.vvma
+hfence.gvma x5, x6
+hinval.vvma x7, x28
+hinval.gvma x29, x30
+csrrs x5, menvcfg, x0
+csrrs x6, senvcfg, x0";
+    let words = text_words(asm, 8);
+    assert_eq!(
+        words,
+        vec![
+            0x00D0_0073,
+            0x01D0_0073,
+            (0 << 20) | (5 << 15) | 0x200F,
+            (1 << 20) | (6 << 15) | 0x200F,
+            (2 << 20) | (7 << 15) | 0x200F,
+            (4 << 20) | (28 << 15) | 0x200F,
+            (0x000 << 20) | (5 << 15) | 0x6013,
+            ((0x040 | 1) << 20) | (6 << 15) | 0x6013,
+            ((0xFC0 | 3) << 20) | (7 << 15) | 0x6013,
+            0x3020_0073,
+            0x1020_0073,
+            0x7020_0073,
+            0x1050_0073,
+            0x1200_0073,
+            (0x09 << 25) | (5 << 15) | 0x73,
+            (0x09 << 25) | (6 << 20) | (5 << 15) | 0x73,
+            (0x0B << 25) | (28 << 20) | (7 << 15) | 0x73,
+            0x1800_0073,
+            0x1810_0073,
+            (0x11 << 25) | 0x73,
+            (0x31 << 25) | (6 << 20) | (5 << 15) | 0x73,
+            (0x13 << 25) | (28 << 20) | (7 << 15) | 0x73,
+            (0x33 << 25) | (30 << 20) | (29 << 15) | 0x73,
+            (0x30A << 20) | (2 << 12) | (5 << 7) | 0x73,
+            (0x10A << 20) | (2 << 12) | (6 << 7) | 0x73,
+        ]
+    );
+}
+
+#[test]
+fn encodes_quad_precision_extension_and_pseudos() {
+    let asm = "\
+flq f8, 16(x5)
+fsq f8, -16(x5)
+fmadd.q f20, f8, f12, f16, rne
+fmsub.q f20, f8, f12, f16, rtz
+fnmsub.q f20, f8, f12, f16, rdn
+fnmadd.q f20, f8, f12, f16, rup
+fadd.q f20, f8, f12, rne
+fsub.q f20, f8, f12
+fmul.q f20, f8, f12, rmm
+fdiv.q f20, f8, f12, dyn
+fsqrt.q f20, f8, rne
+fsgnj.q f20, f8, f12
+fsgnjn.q f20, f8, f12
+fsgnjx.q f20, f8, f12
+fmv.q f20, f8
+fneg.q f20, f8
+fabs.q f20, f8
+fmin.q f20, f8, f12
+fmax.q f20, f8, f12
+feq.q x10, f8, f12
+flt.q x10, f8, f12
+fle.q x10, f8, f12
+fclass.q x10, f8
+fcvt.s.q f20, f8, rne
+fcvt.q.s f20, f8
+fcvt.d.q f20, f8, rtz
+fcvt.q.d f20, f8
+fcvt.w.q x10, f8, rtz
+fcvt.wu.q x10, f8, rne
+fcvt.l.q x10, f8, rtz
+fcvt.lu.q x10, f8, rne
+fcvt.q.w f20, x10
+fcvt.q.wu f20, x10
+fcvt.q.l f20, x10, rne
+fcvt.q.lu f20, x10, rtz";
+    let words = text_words(asm, 8);
+    assert_eq!(words.len(), 35);
+    assert_eq!(words[0], (16 << 20) | (5 << 15) | (4 << 12) | (8 << 7) | 0x07);
+    assert_eq!(
+        words[1],
+        ((0xFF0u32 >> 5) << 25) | (8 << 20) | (5 << 15) | (4 << 12) | ((0xFF0u32 & 0x1F) << 7) | 0x27
+    );
+    assert_eq!(words[2], (16 << 27) | (3 << 25) | (12 << 20) | (8 << 15) | (20 << 7) | 0x43);
+    assert_eq!(words[6], (0x03 << 25) | (12 << 20) | (8 << 15) | (20 << 7) | 0x53);
+    assert_eq!(words[7], (0x07 << 25) | (12 << 20) | (8 << 15) | (7 << 12) | (20 << 7) | 0x53);
+    assert_eq!(words[10], (0x2F << 25) | (8 << 15) | (20 << 7) | 0x53);
+    assert_eq!(words[14], (0x13 << 25) | (8 << 20) | (8 << 15) | (20 << 7) | 0x53);
+    assert_eq!(words[22], (0x73 << 25) | (8 << 15) | (1 << 12) | (10 << 7) | 0x53);
+    assert_eq!(words[24], (0x23 << 25) | (8 << 15) | (20 << 7) | 0x53);
+    assert_eq!(words[26], (0x23 << 25) | (1 << 20) | (8 << 15) | (20 << 7) | 0x53);
+    assert_eq!(words[29], (0x63 << 25) | (2 << 20) | (8 << 15) | (1 << 12) | (10 << 7) | 0x53);
+    assert_eq!(words[34], (0x6B << 25) | (3 << 20) | (10 << 15) | (1 << 12) | (20 << 7) | 0x53);
+}
+
+#[test]
+fn rejects_invalid_cmo_svinval_and_rv32_quad_64bit_conversions() {
+    for bad_rv64 in [
+        ".text\n_start:\ncbo.zero 4(x5)\n",
+        ".text\n_start:\nprefetch.r 16(x5)\n",
+        ".text\n_start:\nprefetch.w 2048(x5)\n",
+        ".text\n_start:\nsinval.vma x5\n",
+        ".text\n_start:\nfadd.q x20, f8, f12\n",
+        ".text\n_start:\nfeq.q f10, f8, f12\n",
+    ] {
+        assert!(build_elf(bad_rv64, 8).is_err(), "expected failure for:\n{bad_rv64}");
+    }
+    for bad_rv32 in [
+        ".text\n_start:\nfcvt.l.q x10, f8, rtz\n",
+        ".text\n_start:\nfcvt.lu.q x10, f8, rtz\n",
+        ".text\n_start:\nfcvt.q.l f8, x10, rne\n",
+        ".text\n_start:\nfcvt.q.lu f8, x10, rne\n",
+    ] {
+        assert!(build_elf(bad_rv32, 4).is_err(), "expected RV32 failure for:\n{bad_rv32}");
+    }
+}
+
+#[test]
+fn emits_htif_symtab_only_when_both_tohost_and_fromhost_exist() {
+    let plain = build_elf(".text\n_start:\naddi a0, zero, 42\necall\n", 8).unwrap();
+    assert_eq!(u16::from_le_bytes(plain[60..62].try_into().unwrap()), 0);
+    assert_eq!(u64::from_le_bytes(plain[40..48].try_into().unwrap()), 0);
+
+    let htif_src = "\
+.text
+_start:
+addi a0, zero, 85
+ecall
+.data
+tohost:
+.dword 0
+fromhost:
+.dword 0
+";
+    let elf64 = build_elf(htif_src, 8).unwrap();
+    assert_eq!(u16::from_le_bytes(elf64[60..62].try_into().unwrap()), 4);
+    assert_eq!(u16::from_le_bytes(elf64[62..64].try_into().unwrap()), 1);
+
+    let elf32 = build_elf(htif_src, 4).unwrap();
+    assert_eq!(u16::from_le_bytes(elf32[48..50].try_into().unwrap()), 4);
+    assert_eq!(u16::from_le_bytes(elf32[50..52].try_into().unwrap()), 1);
+}

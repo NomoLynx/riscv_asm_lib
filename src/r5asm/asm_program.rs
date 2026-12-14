@@ -456,6 +456,7 @@ impl AsmProgram {
                                     | BasicInstructionExtensions::RvZfaInstructions
                                     | BasicInstructionExtensions::RvHintsMopInstructions
                                     | BasicInstructionExtensions::RvExtAtomicsInstructions
+                                    | BasicInstructionExtensions::RvSysCmoQInstructions
                             )
                                 && n.get_op_code()? == OpCode::Addi
                                 && n.imm_to_u32()? == 0
@@ -1075,6 +1076,7 @@ impl AsmProgram {
                         BasicInstructionExtensions::RvVInstructions
                             | BasicInstructionExtensions::RvZfaInstructions
                             | BasicInstructionExtensions::RvExtAtomicsInstructions
+                            | BasicInstructionExtensions::RvSysCmoQInstructions
                     )
                 {
                     continue;
@@ -1326,12 +1328,23 @@ impl AsmProgram {
         let elf_file = self.generate_non_dynamic_elf(code_bin, &segment_headers, config)?;
         // debug_string(format!("No external symbol found, generate a non-dynamic elf file\r\n"));
 
-        if *config.get_build_target() == 4 {
+        let is_elf32 = *config.get_build_target() == 4;
+        let mut bytes = if is_elf32 {
             elf_file.to_bytes32().map_err(|error|
-                AsmError::GeneralError((file!(), line!()).into(), error))
+                AsmError::GeneralError((file!(), line!()).into(), error))?
         } else {
-            Ok(elf_file.to_bytes())
+            elf_file.to_bytes()
+        };
+        let labels = self.get_labels()?;
+        if let (Some(tohost), Some(fromhost)) = (labels.get("tohost"), labels.get("fromhost")) {
+            super::sys_cmo_q_instructions::append_htif_symtab(
+                &mut bytes,
+                is_elf32,
+                tohost.get_offset() as u64,
+                fromhost.get_offset() as u64,
+            );
         }
+        Ok(bytes)
     }
 
     /// this is the linker function and it generates the binary
@@ -1496,6 +1509,9 @@ impl AsmProgram {
         }
         let code_option = self.calculate_options();
         super::zfinx_validation::validate(inc, regs, build_target, &code_option)?;
+        if inc.inc_extensions_and_type == BasicInstructionExtensions::RvSysCmoQInstructions {
+            return super::sys_cmo_q_instructions::emit(inc, inc_offset);
+        }
 
         // debug_string(format!("Generate binary for {inc:?} @ 0x{:x}", item.offset));
         let op_code = inc.get_op_code()?;
