@@ -131,6 +131,7 @@ basic_instructions = {
     rv_zfa_instructions |       //Zfa additional floating-point extension
     rv_hints_mop_instructions | //Zicntr, Zihintntl, Zimop, Zcmop
     rv_ext_atomics_instructions | //Zacas, Zabha, Zalasr
+    rv_sys_cmo_q_instructions | //Zawrs, CMO, Priv Ch18, Ch22 Q
     rv_k_crypto_instructions |  //K crypto extensions (supported subset)
     rv_zbb_instructions |       //Zbb extension
     rv_zbs_instructions |       //Zbs extension
@@ -231,6 +232,66 @@ rv_ext_atomics_rmw_incs = @{
         ^"amocas." ~ (^"b" | ^"h" | ^"w" | ^"d" | ^"q") |
         (^"amoadd." | ^"amoswap." | ^"amoxor." | ^"amoand." | ^"amoor." | ^"amominu." | ^"amomaxu." | ^"amomin." | ^"amomax.") ~ (^"b" | ^"h")
     ) ~ atomic_order_suffix? ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+
+hws = _{ " " | "\t" }
+rv_sys_cmo_q_instructions = {
+    #inc_name = rv_sys_zero_op_incs |
+    rv_sys_vm_fence_line |
+    #inc_name = rv_cmo_mem_incs ~ atomic_mem_addr |
+    #inc_name = rv_q_mem_incs ~ rd ~ "," ~ atomic_mem_addr |
+    #inc_name = rv_q_mem_incs ~ rd ~ "," ~ rs1 ~ "," ~ integer |
+    #inc_name = rv_q_fma_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ "," ~ rs3 ~ ("," ~ option)? |
+    #inc_name = rv_q_3op_rm_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ ("," ~ option)? |
+    #inc_name = rv_q_3op_norm_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 |
+    #inc_name = rv_q_2op_rm_incs ~ rd ~ "," ~ rs1 ~ ("," ~ option)? |
+    #inc_name = rv_q_2op_norm_incs ~ rd ~ "," ~ rs1
+}
+rv_sys_vm_fence_line = ${
+    #inc_name = rv_sys_vm_fence_incs ~ (hws+ ~ rd ~ !(hws* ~ ":") ~ (hws* ~ "," ~ hws* ~ rs1)?)?
+}
+rv_sys_zero_op_incs = @{
+    (
+        ^"wrs.nto" | ^"wrs.sto" |
+        ^"sfence.w.inval" | ^"sfence.inval.ir" |
+        ^"mnret" | ^"mret" | ^"sret" | ^"wfi"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_sys_vm_fence_incs = @{
+    (
+        ^"sfence.vma" | ^"sinval.vma" |
+        ^"hfence.vvma" | ^"hfence.gvma" |
+        ^"hinval.vvma" | ^"hinval.gvma"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_cmo_mem_incs = @{
+    (
+        ^"cbo." ~ (^"inval" | ^"clean" | ^"flush" | ^"zero") |
+        ^"prefetch." ~ (^"i" | ^"r" | ^"w")
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_q_mem_incs = @{ (^"flq" | ^"fsq") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_q_fma_incs = @{ (^"fmadd.q" | ^"fmsub.q" | ^"fnmsub.q" | ^"fnmadd.q") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_q_3op_rm_incs = @{ (^"fadd.q" | ^"fsub.q" | ^"fmul.q" | ^"fdiv.q") ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
+rv_q_3op_norm_incs = @{
+    (
+        ^"fsgnjn.q" | ^"fsgnjx.q" | ^"fsgnj.q" |
+        ^"fmin.q" | ^"fmax.q" |
+        ^"feq.q" | ^"flt.q" | ^"fle.q"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_q_2op_rm_incs = @{
+    (
+        ^"fsqrt.q" |
+        ^"fcvt.s.q" | ^"fcvt.d.q" | ^"fcvt.q.s" | ^"fcvt.q.d" |
+        ^"fcvt.wu.q" | ^"fcvt.w.q" | ^"fcvt.lu.q" | ^"fcvt.l.q" |
+        ^"fcvt.q.wu" | ^"fcvt.q.w" | ^"fcvt.q.lu" | ^"fcvt.q.l"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
+}
+rv_q_2op_norm_incs = @{
+    (
+        ^"fclass.q" | ^"fmv.q" | ^"fabs.q" | ^"fneg.q"
+    ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
 }
 
 rv_zc_instructions = {
@@ -737,7 +798,7 @@ register_ABI = {
 csr = @{
     (
         ^"mvendorid" | ^"marchid" | ^"mimpid" | ^"mhartid" |        //machine info
-        ^"mstatush" | ^"mstatus" | ^"misa" | ^"medeleg" | ^"mideleg" | ^"mie" | ^"mtvec" | ^"mcounteren" |   //machine trap setup
+        ^"mstatush" | ^"mstatus" | ^"misa" | ^"medeleg" | ^"mideleg" | ^"mie" | ^"mtvec" | ^"mcounteren" | ^"menvcfgh" | ^"menvcfg" |   //machine trap & env setup
         ^"mscratch" | ^"mscracth" | ^"mepc" | ^"mcause" | ^"mtval2" | ^"mip" | ^"mtinst" | ^"mtval" |    //machine trap handling
         (^"pmpcfg1" ~ ('0'..'5')) | (^"pmpcfg" ~ ('0'..'9')) |
         (^"pmpaddr6" ~ ('0'..'3')) | (^"pmpaddr" ~ ('1'..'5') ~ ('0'..'9')) | (^"pmpaddr" ~ ('0'..'9')) |   //machine memory protection
@@ -750,7 +811,7 @@ csr = @{
         ^"tselect" | (^"tdata" ~ ('1'..'3')) |                                  //debug / trace 
         ^"vlenb" | ^"vtype" | ^"vstart" | ^"vxsat" | ^"vxrm" | ^"vcsr" | ^"vl" | //vector CSRs
         ^"dcsr" | ^"dpc" | (^"dscratch" ~ ('0'..'1')) |                         //debug mode
-        ^"sstatus" | ^"sedeleg" | ^"sideleg" | ^"sie" | ^"stvec" | ^"scounteren" |           //supervisor trap setup
+        ^"sstatus" | ^"sedeleg" | ^"sideleg" | ^"sie" | ^"stvec" | ^"scounteren" | ^"senvcfg" | //supervisor trap & env setup
         ^"sscratch" | ^"sepc" | ^"scause" | ^"stval" | ^"sip" |                 //supervisor trap handling
         ^"satp" |                                                               //supervisor protection 
         ^"fflags" | ^"frm" | ^"fcsr" | ^"jvt" |

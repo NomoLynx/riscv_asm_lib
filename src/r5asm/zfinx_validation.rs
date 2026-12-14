@@ -98,6 +98,7 @@ pub(super) fn validate(
         BasicInstructionExtensions::RvfInstructions
             | BasicInstructionExtensions::Rvf64128Instructions
             | BasicInstructionExtensions::RvZfaInstructions
+            | BasicInstructionExtensions::RvSysCmoQInstructions
     ) {
         if lower.ends_with(".q") || lower.starts_with("fcvt.q.") {
             return Err(invalid(format!(
