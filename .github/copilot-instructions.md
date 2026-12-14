@@ -36,6 +36,10 @@ A PR is ready for review/merge only when the full suite exits `0` with **`0` une
 
 ## 3. Pull Request Description Format
 
+- **Always Target `main` & Avoid Companion Auto-Close Keywords**:
+  - Open every pull request directly against `--base main` (never target an already-merged branch, and avoid stacking onto unmerged feature branches whenever changes can be based on `main`).
+  - Never write GitHub auto-closing phrases (`fix NomoLynx/...#<N>`, `closes #<N>`, `resolves #<N>`) when referencing a companion PR that still needs to be merged; write `companion PR \`NomoLynx/...#<N>\`` instead.
+
 Every PR description must include:
 1. **Summary & Issues Resolved**: Clear explanation of the problem, failure symptoms, and root causes being resolved.
 2. **Key Changes (with Associated Changed Files)**: Numbered key changes listing the exact changed file paths in each heading (for example, `1. **Short Title (`src/r5asm/file1.rs`, `src/r5asm/file2.rs`)**`), plus an **Associated Changed Files** mapping table when multiple files are modified.
