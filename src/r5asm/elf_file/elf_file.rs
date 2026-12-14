@@ -184,7 +184,7 @@ impl ElfFile {
 
     /// layout program headers and return the layouted program headers, 
     /// this function will also update the file offset of each program header
-    fn layout_program_headers(&self) -> Vec<ProgramHeader> {
+    pub(crate) fn layout_program_headers(&self) -> Vec<ProgramHeader> {
         let mut layout = Vec::with_capacity(self.segment_entries.len());
         for entry in &self.segment_entries {
             let mut phdr = entry.header;
@@ -196,6 +196,60 @@ impl ElfFile {
             layout.push(phdr);
         }
         layout
+    }
+
+    /// Compute the exact file offset immediately following all serialized headers and segment payloads.
+    pub(crate) fn serialized_segments_end(
+        &self,
+        headers: &[ProgramHeader],
+        is_elf32: bool,
+    ) -> Result<usize, String> {
+        self.validate_layout(headers)?;
+        let mut end = if is_elf32 {
+            52usize
+                .checked_add(headers.len().checked_mul(32).ok_or("ELF32 phdr table overflow")?)
+                .ok_or("ELF32 header end overflow")?
+        } else {
+            Elf64Header::SERIALIZED_SIZE
+                .checked_add(
+                    headers
+                        .len()
+                        .checked_mul(ProgramHeader::SERIALIZED_SIZE)
+                        .ok_or("ELF64 phdr table overflow")?,
+                )
+                .ok_or("ELF64 header end overflow")?
+        };
+        for (header, entry) in headers.iter().zip(&self.segment_entries) {
+            if entry.data.is_empty() {
+                continue;
+            }
+            let offset = usize::try_from(header.get_file_offset())
+                .map_err(|_| "ELF segment offset overflow".to_string())?;
+            let seg_end = offset
+                .checked_add(entry.data.len())
+                .ok_or_else(|| "ELF segment end overflow".to_string())?;
+            if seg_end > end {
+                end = seg_end;
+            }
+        }
+        Ok(end)
+    }
+
+    pub(crate) fn set_static_sections(
+        &mut self,
+        section_blob: Vec<u8>,
+        section_headers: Vec<u8>,
+        shoff: u64,
+        shentsize: u16,
+        shnum: u16,
+        shstrndx: u16,
+    ) {
+        self.section = vec![section_blob];
+        self.section_headers = section_headers;
+        self.header.set_e_shoff(shoff);
+        self.header.set_e_shentsize(shentsize);
+        self.header.set_e_shnum(shnum);
+        self.header.set_e_shstrndx(shstrndx);
     }
 
     /// Validate file-layout ranges for segments that emit bytes.
@@ -267,8 +321,19 @@ impl ElfFile {
     /// serialize the ELFFile struct into a binary representation, 
     /// including the ELF header, program headers, and segment data
     pub fn to_bytes32(&self) -> Result<Vec<u8>, String> {
-        if self.header.get_e_type() != 2 || !self.section_headers.is_empty() || !self.section.is_empty() {
-            return Err("ELF32 output supports static executables without section tables only".to_string());
+        if self.header.get_e_type() != 2 {
+            return Err("ELF32 output supports static executables only".to_string());
+        }
+        let has_sections = !self.section_headers.is_empty() || !self.section.is_empty();
+        if has_sections {
+            let shnum = self.header.get_e_shnum() as usize;
+            if shnum == 0
+                || self.header.get_e_shentsize() != 40
+                || self.section_headers.len() != shnum * 40
+                || (self.header.get_e_shstrndx() as usize) >= shnum
+            {
+                return Err("ELF32 section header table metadata is inconsistent".to_string());
+            }
         }
         let headers = self.layout_program_headers();
         self.validate_layout(&headers)?;
@@ -286,6 +351,12 @@ impl ElfFile {
         bytes[40..42].copy_from_slice(&52u16.to_le_bytes());
         bytes[42..44].copy_from_slice(&32u16.to_le_bytes());
         bytes[44..46].copy_from_slice(&count.to_le_bytes());
+        if has_sections {
+            bytes[32..36].copy_from_slice(&narrow(self.header.get_e_shoff())?.to_le_bytes());
+            bytes[46..48].copy_from_slice(&40u16.to_le_bytes());
+            bytes[48..50].copy_from_slice(&self.header.get_e_shnum().to_le_bytes());
+            bytes[50..52].copy_from_slice(&self.header.get_e_shstrndx().to_le_bytes());
+        }
         for header in &headers {
             if !matches!(header.get_segment_type(), 1 | 4) {
                 return Err("ELF32 dynamic/interpreter segments are unsupported".to_string());
@@ -313,6 +384,15 @@ impl ElfFile {
             let end = offset.checked_add(entry.data.len()).ok_or("ELF32 segment size overflow")?;
             if end > bytes.len() { bytes.resize(end, 0); }
             bytes[offset..end].copy_from_slice(&entry.data);
+        }
+        if has_sections {
+            for data in &self.section {
+                bytes.extend_from_slice(data);
+            }
+            if bytes.len() as u64 != self.header.get_e_shoff() {
+                return Err("ELF32 section header offset does not match serialized section data end".to_string());
+            }
+            bytes.extend_from_slice(&self.section_headers);
         }
         Ok(bytes)
     }

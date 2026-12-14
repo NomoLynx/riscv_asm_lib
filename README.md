@@ -12,6 +12,7 @@ Current crate version: **0.9.0**
 
 The current codebase includes the following updates and fixes:
 
+- **2026-12-14**: Added opt-in bare-metal HTIF protocol linker support (`enable_htif` / `htif`), automatically synthesizing 64-byte-aligned 8-byte `tohost` and `fromhost` `.data` symbols, keeping `.globl` builds on the static `ET_EXEC` path, and emitting static `.symtab`/`.strtab` section tables for both ELF64 (RV64) and ELF32 (RV32).
 - **2026-12-13**: Updated coverage documentation for Chapter 28 `Zc` code-size reduction instructions, Chapter 29 bit-manipulation support, and the expanded Chapter 30 RVV vector instruction families.
 - **2026-12-05**: Reworked compact label resolution so branch and jump targets remain correct after instruction widths change; fixed fixed-width PLT behavior and cached instruction-register metadata lookups for faster repeated queries.
 - **2026-12-03**: Merged the compact/C-extension implementation and added branch-label re-resolution plus ELF fixed-layout regressions.
@@ -28,6 +29,7 @@ The current codebase includes the following updates and fixes:
 
 - Parse and validate RISC-V assembly text using a Pest grammar.
 - Emit ELF binaries for executables and shared libraries.
+- Link bare-metal HTIF executables for RV32 (`ELF32`) and RV64 (`ELF64`) with automatic 64-byte-aligned `tohost`/`fromhost` `.data` allocation and static `.symtab`/`.strtab` emission.
 - Expand pseudo-instructions into real instructions during a second-round pass.
 - Support multi-file assembly projects through `ASMSolution` and INI configuration.
 - Read Markdown data tables into `.data` sections with `.data.md` helpers.
@@ -114,6 +116,7 @@ build_target = 8
 [linker]
 virtual_address_start = 0x81000000
 is_build_lib = false
+enable_htif = false
 soname = firmware
 needed_libs = libxyz.so, libfoo.so
 ```
@@ -267,7 +270,11 @@ The parsed assembly program model; it tracks sections, labels, relocations, and 
 
 ### `LinkerConfig`
 
-Controls ELF output such as virtual address layout, shared-library mode, `SONAME`, and dynamic `DT_NEEDED` entries.
+Controls ELF output such as virtual address layout, opt-in bare-metal HTIF symbol synthesis (`enable_htif`), shared-library mode, `SONAME`, and dynamic `DT_NEEDED` entries.
+
+When `enable_htif` (or `htif` in `[linker]`) is set to `true`:
+- Missing `tohost` and `fromhost` 8-byte zero-initialized objects are automatically appended to `.data` with 64-byte alignment (existing `.data` definitions are preserved without duplication).
+- Executables stay on the static `ET_EXEC` path even when `.globl` directives are present, and emit static `.symtab`, `.strtab`, and `.shstrtab` section headers for both RV64 (`ELF64`) and RV32 (`ELF32`) simulators (such as Spike and QEMU bare-metal machines).
 
 ---
 

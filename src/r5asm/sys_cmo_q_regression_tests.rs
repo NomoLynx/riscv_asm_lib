@@ -198,10 +198,11 @@ fromhost:
 .dword 0
 ";
     let elf64 = build_elf(htif_src, 8).unwrap();
-    assert_eq!(u16::from_le_bytes(elf64[60..62].try_into().unwrap()), 4);
-    assert_eq!(u16::from_le_bytes(elf64[62..64].try_into().unwrap()), 1);
+    // Sections: [NULL, .text, .data, .shstrtab, .strtab, .symtab] -> shnum = 6, shstrndx = 3
+    assert_eq!(u16::from_le_bytes(elf64[60..62].try_into().unwrap()), 6);
+    assert_eq!(u16::from_le_bytes(elf64[62..64].try_into().unwrap()), 3);
 
     let elf32 = build_elf(htif_src, 4).unwrap();
-    assert_eq!(u16::from_le_bytes(elf32[48..50].try_into().unwrap()), 4);
-    assert_eq!(u16::from_le_bytes(elf32[50..52].try_into().unwrap()), 1);
+    assert_eq!(u16::from_le_bytes(elf32[48..50].try_into().unwrap()), 6);
+    assert_eq!(u16::from_le_bytes(elf32[50..52].try_into().unwrap()), 3);
 }

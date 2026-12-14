@@ -238,6 +238,10 @@ impl LabelOffsetTableEntry {
         self.meta_data.is_function()
     }
 
+    pub fn is_global(&self) -> bool {
+        self.meta_data.is_global()
+    }
+
     pub fn get_sequence_number(&self) -> usize {
         self.sequence_number
     }
