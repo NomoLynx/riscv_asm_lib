@@ -50,8 +50,7 @@ fn parse_xreg(inc: &Instruction, regs: &Register, slot: usize) -> Result<u32, As
 
 fn parse_freg(inc: &Instruction, regs: &Register, slot: usize) -> Result<u32, AsmError> {
     let raw = raw_reg_name(inc, slot)?;
-    let lower = raw.to_ascii_lowercase();
-    if !lower.starts_with('f') || lower == "fp" {
+    if !Register::is_float_register_name(raw) {
         return Err(invalid(format!(
             "expected floating-point register in '{}', got '{raw}'",
             inc.get_name()
@@ -329,6 +328,47 @@ fn opmv_funct6(op: &str) -> Option<(u32, bool)> {
     }
 }
 
+fn opf_funct6(op: &str, is_vf: bool) -> Option<(u32, bool, bool, bool)> {
+    // Returns (funct6, is_macc_order, is_mask_dest, is_widening_dst)
+    match op {
+        "vfadd" => Some((0x00, false, false, false)),
+        "vfsub" => Some((0x02, false, false, false)),
+        "vfmin" => Some((0x04, false, false, false)),
+        "vfmax" => Some((0x06, false, false, false)),
+        "vfsgnj" => Some((0x08, false, false, false)),
+        "vfsgnjn" => Some((0x09, false, false, false)),
+        "vfsgnjx" => Some((0x0A, false, false, false)),
+        "vfslide1up" if is_vf => Some((0x0E, false, false, false)),
+        "vfslide1down" if is_vf => Some((0x0F, false, false, false)),
+        "vmfeq" => Some((0x18, false, true, false)),
+        "vmfle" => Some((0x19, false, true, false)),
+        "vmflt" => Some((0x1B, false, true, false)),
+        "vmfne" => Some((0x1C, false, true, false)),
+        "vmfgt" if is_vf => Some((0x1D, false, true, false)),
+        "vmfge" if is_vf => Some((0x1F, false, true, false)),
+        "vfdiv" => Some((0x20, false, false, false)),
+        "vfrdiv" if is_vf => Some((0x21, false, false, false)),
+        "vfmul" => Some((0x24, false, false, false)),
+        "vfrsub" if is_vf => Some((0x27, false, false, false)),
+        "vfmadd" => Some((0x28, true, false, false)),
+        "vfnmadd" => Some((0x29, true, false, false)),
+        "vfmsub" => Some((0x2A, true, false, false)),
+        "vfnmsub" => Some((0x2B, true, false, false)),
+        "vfmacc" => Some((0x2C, true, false, false)),
+        "vfnmacc" => Some((0x2D, true, false, false)),
+        "vfmsac" => Some((0x2E, true, false, false)),
+        "vfnmsac" => Some((0x2F, true, false, false)),
+        "vfwadd" => Some((0x30, false, false, true)),
+        "vfwsub" => Some((0x32, false, false, true)),
+        "vfwmul" => Some((0x38, false, false, true)),
+        "vfwmacc" => Some((0x3C, true, false, true)),
+        "vfwnmacc" => Some((0x3D, true, false, true)),
+        "vfwmsac" => Some((0x3E, true, false, true)),
+        "vfwnmsac" => Some((0x3F, true, false, true)),
+        _ => None,
+    }
+}
+
 pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize) -> Result<Vec<MachineCode>, AsmError> {
     let name = inc.get_name().to_ascii_lowercase();
     let base = base_vector_mnemonic(&name);
@@ -387,6 +427,78 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             let vd = parse_vreg(inc, regs, 0, false)?;
             let rs1 = parse_xreg(inc, regs, 1)?;
             return Ok(vec![MachineCode::new(encode_arith(0x10, vm, 0, rs1, 6, vd), offset)]);
+        }
+        "vfmv.v.f" => {
+            let vm = parse_vm_bit(inc, &name, false)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let rs1 = parse_freg(inc, regs, 1)?;
+            return Ok(vec![MachineCode::new(encode_arith(0x17, vm, 0, rs1, 5, vd), offset)]);
+        }
+        "vfmv.f.s" => {
+            let vm = parse_vm_bit(inc, &name, false)?;
+            let rd = parse_freg(inc, regs, 0)?;
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            return Ok(vec![MachineCode::new(encode_arith(0x10, vm, vs2, 0, 1, rd), offset)]);
+        }
+        "vfmv.s.f" => {
+            let vm = parse_vm_bit(inc, &name, false)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let rs1 = parse_freg(inc, regs, 1)?;
+            return Ok(vec![MachineCode::new(encode_arith(0x10, vm, 0, rs1, 5, vd), offset)]);
+        }
+        "vfsqrt.v" | "vfrsqrt7.v" | "vfrec7.v" | "vfclass.v" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid(format!("masked '{name}' cannot write v0")));
+            }
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            let sel = match name.as_str() {
+                "vfsqrt.v" => 0,
+                "vfrsqrt7.v" => 4,
+                "vfrec7.v" => 5,
+                "vfclass.v" => 16,
+                _ => unreachable!(),
+            };
+            return Ok(vec![MachineCode::new(encode_arith(0x13, vm, vs2, sel, 1, vd), offset)]);
+        }
+        "vfcvt.xu.f.v" | "vfcvt.x.f.v" | "vfcvt.f.xu.v" | "vfcvt.f.x.v" | "vfcvt.rtz.xu.f.v" | "vfcvt.rtz.x.f.v"
+        | "vfwcvt.xu.f.v" | "vfwcvt.x.f.v" | "vfwcvt.f.xu.v" | "vfwcvt.f.x.v" | "vfwcvt.f.f.v" | "vfwcvt.rtz.xu.f.v" | "vfwcvt.rtz.x.f.v"
+        | "vfncvt.xu.f.w" | "vfncvt.x.f.w" | "vfncvt.f.xu.w" | "vfncvt.f.x.w" | "vfncvt.f.f.w" | "vfncvt.rod.f.f.w" | "vfncvt.rtz.xu.f.w" | "vfncvt.rtz.x.f.w" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid(format!("masked '{name}' cannot write v0")));
+            }
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            if name.starts_with("vfwcvt.") && vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
+            }
+            let sel = match name.as_str() {
+                "vfcvt.xu.f.v" => 0,
+                "vfcvt.x.f.v" => 1,
+                "vfcvt.f.xu.v" => 2,
+                "vfcvt.f.x.v" => 3,
+                "vfcvt.rtz.xu.f.v" => 6,
+                "vfcvt.rtz.x.f.v" => 7,
+                "vfwcvt.xu.f.v" => 8,
+                "vfwcvt.x.f.v" => 9,
+                "vfwcvt.f.xu.v" => 10,
+                "vfwcvt.f.x.v" => 11,
+                "vfwcvt.f.f.v" => 12,
+                "vfwcvt.rtz.xu.f.v" => 14,
+                "vfwcvt.rtz.x.f.v" => 15,
+                "vfncvt.xu.f.w" => 16,
+                "vfncvt.x.f.w" => 17,
+                "vfncvt.f.xu.w" => 18,
+                "vfncvt.f.x.w" => 19,
+                "vfncvt.f.f.w" => 20,
+                "vfncvt.rod.f.f.w" => 21,
+                "vfncvt.rtz.xu.f.w" => 22,
+                "vfncvt.rtz.x.f.w" => 23,
+                _ => unreachable!(),
+            };
+            return Ok(vec![MachineCode::new(encode_arith(0x12, vm, vs2, sel, 1, vd), offset)]);
         }
         "vmv1r.v" | "vmv2r.v" | "vmv4r.v" | "vmv8r.v" => {
             let count = name[3..4].parse::<u32>().unwrap();
@@ -639,9 +751,18 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
         let imm5 = parse_imm_range(inc, &name, -16, 15)?;
         return Ok(vec![MachineCode::new(encode_arith(funct6, 0, vs2, imm5, 3, vd), offset)]);
     }
+    if name == "vfmerge.vfm" {
+        parse_vm_bit(inc, &name, false)?;
+        let vd = parse_vreg(inc, regs, 0, false)?;
+        if vd == 0 {
+            return Err(invalid("'vfmerge.vfm' cannot write v0"));
+        }
+        let vs2 = parse_vreg(inc, regs, 1, false)?;
+        let rs1 = parse_freg(inc, regs, 2)?;
+        return Ok(vec![MachineCode::new(encode_arith(0x17, 0, vs2, rs1, 5, vd), offset)]);
+    }
 
-    // Reduction instructions: vred*.vs vd, vs2, vs1[, v0.t]
-    // Reduction instructions: vred*.vs (OPMVV funct3=2) and vwredsum*.vs (OPIVV funct3=0)
+    // Reduction instructions: vred*.vs (OPMVV funct3=2), vwredsum*.vs (OPIVV funct3=0), vfred*/vfwred* (OPFVV funct3=1)
     if name.ends_with(".vs") {
         let (funct6, funct3) = match base {
             "vredsum" => (0x00, 2),
@@ -654,6 +775,12 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             "vredmax" => (0x07, 2),
             "vwredsumu" => (0x30, 0),
             "vwredsum" => (0x31, 0),
+            "vfredusum" => (0x01, 1),
+            "vfredosum" => (0x03, 1),
+            "vfredmin" => (0x05, 1),
+            "vfredmax" => (0x07, 1),
+            "vfwredusum" => (0x31, 1),
+            "vfwredosum" => (0x33, 1),
             _ => return Err(invalid(format!("unsupported vector reduction '{name}'"))),
         };
         let vm = parse_vm_bit(inc, &name, true)?;
@@ -681,12 +808,29 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             "vwadd" => (0x35, 2, true),
             "vwsubu" => (0x36, 2, true),
             "vwsub" => (0x37, 2, true),
+            "vfwadd" => (0x34, 1, true),
+            "vfwsub" => (0x36, 1, true),
             _ => return Err(invalid(format!("unsupported .wv instruction '{name}'"))),
         };
         if forbid_vd_eq_vs1 && vd == vs1 {
             return Err(invalid(format!("'{name}' forbids vd overlapping single-width vs1")));
         }
         return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, funct3, vd), offset)]);
+    }
+    if let Some(op) = name.strip_suffix(".wf") {
+        let vm = parse_vm_bit(inc, &name, true)?;
+        let vd = parse_vreg(inc, regs, 0, false)?;
+        if vm == 0 && vd == 0 {
+            return Err(invalid(format!("masked '{name}' cannot write v0")));
+        }
+        let vs2 = parse_vreg(inc, regs, 1, false)?;
+        let rs1 = parse_freg(inc, regs, 2)?;
+        let funct6 = match op {
+            "vfwadd" => 0x34,
+            "vfwsub" => 0x36,
+            _ => return Err(invalid(format!("unsupported .wf instruction '{name}'"))),
+        };
+        return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, rs1, 5, vd), offset)]);
     }
     if let Some(op) = name.strip_suffix(".wx") {
         let vm = parse_vm_bit(inc, &name, true)?;
@@ -780,6 +924,41 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
                 return Err(invalid(format!("'{name}' forbids vd overlapping vs1 or vs2")));
             }
             return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, 2, vd), offset)]);
+        }
+        if let Some((funct6, is_macc, is_mask_dest, is_widening)) = opf_funct6(op, false) {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && !is_mask_dest && vd == 0 {
+                return Err(invalid(format!("masked '{name}' cannot write v0")));
+            }
+            let (vs2, vs1) = if is_macc {
+                (parse_vreg(inc, regs, 2, false)?, parse_vreg(inc, regs, 1, false)?)
+            } else {
+                (parse_vreg(inc, regs, 1, false)?, parse_vreg(inc, regs, 2, false)?)
+            };
+            if is_widening && (vd == vs2 || vd == vs1) {
+                return Err(invalid(format!("'{name}' forbids vd overlapping vs1 or vs2")));
+            }
+            return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, 1, vd), offset)]);
+        }
+    }
+
+    if let Some(op) = name.strip_suffix(".vf") {
+        if let Some((funct6, is_macc, is_mask_dest, is_widening)) = opf_funct6(op, true) {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && !is_mask_dest && vd == 0 {
+                return Err(invalid(format!("masked '{name}' cannot write v0")));
+            }
+            let (vs2, rs1) = if is_macc {
+                (parse_vreg(inc, regs, 2, false)?, parse_freg(inc, regs, 1)?)
+            } else {
+                (parse_vreg(inc, regs, 1, false)?, parse_freg(inc, regs, 2)?)
+            };
+            if (is_widening || op == "vfslide1up") && vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
+            }
+            return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, rs1, 5, vd), offset)]);
         }
     }
 
