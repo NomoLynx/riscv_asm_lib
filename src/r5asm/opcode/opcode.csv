@@ -1,6 +1,6 @@
 opcode,compact_equ,compact_inc,value,instruction_size,funct3,funct4,funct6,funct2,funct7,control_register_as_imm,need_offset_for_address
 LUI,TRUE,FALSE,0b0110111,4,,,,,,FALSE,FALSE
-AUIPC,FALSE,FALSE,0b0010111,4,,,,,,FALSE,TRUE
+AUIPC,FALSE,FALSE,0b0010111,4,,,,,,FALSE,FALSE
 ADDI,TRUE,FALSE,0b0010011,4,0b000,,,,,FALSE,FALSE
 SLTI,FALSE,FALSE,0b0010011,4,0b010,,,,,FALSE,FALSE
 SLTIU,FALSE,FALSE,0b0010011,4,0b011,,,,,FALSE,FALSE

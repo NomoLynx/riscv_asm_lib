@@ -119,3 +119,55 @@ fn zfinx_rejects_fregs_loads_odd_rv32_pairs_zhinxmin_arith_and_rv32_long_convs()
         );
     }
 }
+
+#[test]
+fn literal_auipc_and_base_integer_xlen_shift_bounds_are_exact() {
+    // Plain literal `auipc rd, uimm20` must encode exact uimm20 regardless of instruction PC
+    let text32 = try_assemble("or x0, x0, x0\nauipc x30, 0\nauipc x30, 0x80000\nauipc x30, 0xfffff", 4).unwrap();
+    let words32: Vec<u32> = text32.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+    assert_eq!(words32, vec![0x0000_6033, 0x0000_0f17, 0x8000_0f17, 0xffff_ff17]);
+
+    let text64 = try_assemble("or x0, x0, x0\nauipc x30, 0\nauipc x30, 0x7ffff\nauipc x30, 0xfffff", 8).unwrap();
+    let words64: Vec<u32> = text64.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+    assert_eq!(words64, vec![0x0000_6033, 0x0000_0f17, 0x7fff_ff17, 0xffff_ff17]);
+
+    // RV64 6-bit shifts (32..63) and 5-bit word shifts (0..31) succeed on RV64
+    assert_eq!(word("slli x30, x28, 63", 8), (63 << 20) | (28 << 15) | (1 << 12) | (30 << 7) | 0x13);
+    assert_eq!(word("srli x30, x28, 63", 8), (63 << 20) | (28 << 15) | (5 << 12) | (30 << 7) | 0x13);
+    assert_eq!(word("srai x30, x28, 63", 8), (0x43f << 20) | (28 << 15) | (5 << 12) | (30 << 7) | 0x13);
+    assert_eq!(word("slliw x30, x28, 31", 8), (31 << 20) | (28 << 15) | (1 << 12) | (30 << 7) | 0x1b);
+    assert_eq!(word("srliw x30, x28, 31", 8), (31 << 20) | (28 << 15) | (5 << 12) | (30 << 7) | 0x1b);
+    assert_eq!(word("sraiw x30, x28, 31", 8), (0x41f << 20) | (28 << 15) | (5 << 12) | (30 << 7) | 0x1b);
+
+    // Preserve clang/legacy pre-encoded srai (0x400 | shamt) and masked srliw on RV64
+    assert_eq!(word("srai x18, x18, 1080", 8), (0x438 << 20) | (18 << 15) | (5 << 12) | (18 << 7) | 0x13);
+    assert_eq!(word("srliw x30, x5, 0xff", 8), (31 << 20) | (5 << 15) | (5 << 12) | (30 << 7) | 0x1b);
+
+    // Out-of-range RV32 shifts and RV64I/RV64M-only instructions on RV32 must fail
+    for (bad, target_bytes) in [
+        ("slli x30, x28, 32", 4u8),
+        ("srli x30, x28, 32", 4),
+        ("srai x30, x28, 32", 4),
+        ("slli x30, x28, -1", 4),
+        ("lwu x30, 0(x28)", 4),
+        ("addiw x30, x28, 1", 4),
+        ("slliw x30, x28, 1", 4),
+        ("srliw x30, x28, 1", 4),
+        ("sraiw x30, x28, 1", 4),
+        ("addw x30, x28, x29", 4),
+        ("subw x30, x28, x29", 4),
+        ("sllw x30, x28, x29", 4),
+        ("srlw x30, x28, x29", 4),
+        ("sraw x30, x28, x29", 4),
+        ("mulw x30, x28, x29", 4),
+        ("divw x30, x28, x29", 4),
+        ("divuw x30, x28, x29", 4),
+        ("remw x30, x28, x29", 4),
+        ("remuw x30, x28, x29", 4),
+    ] {
+        assert!(
+            try_assemble(bad, target_bytes).is_err(),
+            "`{bad}` at target={target_bytes} must be rejected"
+        );
+    }
+}
