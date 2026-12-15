@@ -761,8 +761,8 @@ tt_extension_2regs_incs = { ^"pushby" | ^"popby" }
 tt_extension_reg_imm_incs = { ^"inc" }
 
 basic_pseudoinstructions = {
-    #inc_name = pseudoinstructions_load_incs ~ rd ~ "," ~ (symbol | imm) |
     #inc_name = pseudoinstructions_store_incs ~ rd ~ "," ~ symbol ~ "," ~ rs1 |
+    #inc_name = pseudoinstructions_load_incs ~ rd ~ "," ~ (symbol | imm) |
     #inc_name = pseudoinstructions_nop |
     #inc_name = pseudoinstructions_li ~ rd ~ "," ~ offset |
     #inc_name = pseudoinstructions_float_li_incs ~ rd ~ "," ~ rs1 ~ "," ~ (float | imm) |
@@ -788,7 +788,7 @@ basic_pseudoinstructions = {
     #inc_name = pseudoinstructions_clear_incs ~ rs
 }
 
-pseudoinstructions_load_incs = { (^"la" | ^"lla" | ^"lga" | ^"lbu" | ^"lhu" | ^"lwu" | ^"lb" | ^"lh" | ^"lw" | ^"ld" | ^"sb" | ^"sh" | ^"sw" | ^"sd") }
+pseudoinstructions_load_incs = { (^"la" | ^"lla" | ^"lga" | ^"lbu" | ^"lhu" | ^"lwu" | ^"lb" | ^"lh" | ^"lw" | ^"ld") }
 pseudoinstructions_store_incs = { (^"sb" | ^"sh" | ^"sw" | ^"sd" | ^"flw" | ^"fld" | ^"fsw" | ^"fsd") }
 pseudoinstructions_nop = { ^"nop" }
 pseudoinstructions_li = { ^"li" }
