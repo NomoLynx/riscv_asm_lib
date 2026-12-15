@@ -474,3 +474,59 @@ fn vector_ch30_all_101_floating_point_encodings_and_legality_guards_match_spec()
         assert!(encode_one(invalid_src).is_err(), "expected error on '{invalid_src}'");
     }
 }
+
+#[test]
+fn vector_rv32_rejects_eew64_indexed_memory_and_accepts_legal_rv32v_forms() {
+    let mut rejected_ei64 = vec![
+        "vluxei64.v v8, (a0), v4".to_string(),
+        "vloxei64.v v8, (a0), v4".to_string(),
+        "vsuxei64.v v8, (a0), v4".to_string(),
+        "vsoxei64.v v8, (a0), v4".to_string(),
+    ];
+    for nf in 2..=8 {
+        for pfx in ["vluxseg", "vloxseg", "vsuxseg", "vsoxseg"] {
+            rejected_ei64.push(format!("{pfx}{nf}ei64.v v8, (a0), v4"));
+        }
+    }
+    assert_eq!(rejected_ei64.len(), 32);
+
+    for src in &rejected_ei64 {
+        let mut cfg32 = CodeGenConfiguration::default();
+        cfg32.set_build_target(4);
+        assert!(
+            Instruction::from_string(src, &mut cfg32).is_err(),
+            "expected RV32 rejection for EEW=64 indexed vector instruction '{src}'"
+        );
+        let mut cfg64 = CodeGenConfiguration::default();
+        cfg64.set_build_target(8);
+        assert!(
+            Instruction::from_string(src, &mut cfg64).is_ok(),
+            "expected RV64 acceptance for '{src}'"
+        );
+    }
+
+    // Legal RV32V 64-bit data/strided/whole-register/ff loads & stores and <=32-bit indexed forms assemble into ELF32
+    let legal_rv32v = ".text\n\
+        _start:\n\
+        vsetvli a1, a0, e64, m1, ta, ma\n\
+        vle64.v v8, (a0)\n\
+        vle64ff.v v8, (a0)\n\
+        vse64.v v8, (a0)\n\
+        vlse64.v v8, (a0), a2\n\
+        vsse64.v v8, (a0), a2\n\
+        vl1re64.v v8, (a0)\n\
+        vlseg2e64.v v8, (a0)\n\
+        vluxei32.v v8, (a0), v4\n\
+        vsoxei32.v v8, (a0), v4\n\
+        vrgatherei16.vv v8, v4, v2\n\
+        vclmul.vx v8, v4, a1\n\
+        vfwmaccbf16.vf v12, fa0, v4\n";
+    let mut cfg32 = CodeGenConfiguration::default();
+    cfg32.set_build_target(4);
+    let mut prog = parse_asm(legal_rv32v, &mut cfg32).expect("legal RV32V program should parse");
+    prog.second_round(&mut cfg32).expect("RV32V second round");
+    prog.third_round().expect("RV32V third round");
+    let elf32 = prog.generate_binary(&mut cfg32).expect("RV32V static ELF32 should generate");
+    assert_eq!(&elf32[0..4], b"\x7fELF");
+    assert_eq!(elf32[4], 1, "expected ELFCLASS32");
+}
