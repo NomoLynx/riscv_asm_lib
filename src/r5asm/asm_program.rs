@@ -665,13 +665,14 @@ impl AsmProgram {
 
         let inc = item.get_inc().unwrap();
         match inc.name.to_lowercase().as_str() {
-            "li" => {
+            "ld" | "li" => {
                 let rd = inc.r0_name.as_deref().unwrap_or("x0");
                 let imm = inc.imm_to_i64()?;
-                let incs = Instruction::li_from_imm(rd, imm)?;
+                let target_bytes = inc.zc_target_bytes.unwrap_or(8);
+                let incs = Instruction::li_from_imm_for_target(rd, imm, target_bytes)?;
                 Ok(incs.into_iter().map(|i| SectionItem2::new(0, SectionItem::Instruction(i))).collect())
             }
-            "call" => { 
+            "call" | "tail" => { 
                 // don't process here and leave for next function
                 Ok(vec![item.clone()])
             }
@@ -812,6 +813,36 @@ impl AsmProgram {
                 }
                 else {
                     Err(AsmError::GeneralError((file!(), line!()).into(), format!("cannot find imm value in the instruction")))
+                }
+            }
+            "tail" => {
+                if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
+                    let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
+                    let mut hi = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
+                    hi.r0_name = Some("x6".to_string());
+                    hi.set_imm(Some(label.as_str().into()));
+
+                    let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
+                    let mut lo = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
+                    lo.r0_name = Some("x0".to_string());
+                    lo.r1_name = Some("x6".to_string());
+                    lo.set_imm(Some(label.into()));
+
+                    if label_offset.get_single_label_offset(hi.get_imm().and_then(|x| x.to_string_option()).as_deref().unwrap_or(""), None).is_some() {
+                        hi.rel_fun = Some("%pcrel_hi_la".to_string());
+                        hi.operations = super::r5asm_pest::EmitOperation::ApplyOffset(0);
+                        lo.rel_fun = Some("%pcrel_lo_la".to_string());
+                        lo.operations = super::r5asm_pest::EmitOperation::ApplyOffset(4);
+                    } else {
+                        hi.rel_fun = Some("%pcrel_hi".to_string());
+                        lo.rel_fun = Some("%pcrel_lo".to_string());
+                    }
+                    Ok(vec![
+                        SectionItem2::new(0, SectionItem::Instruction(hi)),
+                        SectionItem2::new(0, SectionItem::Instruction(lo)),
+                    ])
+                } else {
+                    Err(AsmError::GeneralError((file!(), line!()).into(), "cannot find imm value in tail instruction".to_string()))
                 }
             }
             _ => {

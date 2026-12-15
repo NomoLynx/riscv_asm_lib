@@ -30,6 +30,8 @@ mod zfinx_regression_tests;
 #[cfg(test)]
 mod rve_regression_tests;
 #[cfg(test)]
+mod pseudo_regression_tests;
+#[cfg(test)]
 mod sys_cmo_q_regression_tests;
 #[cfg(test)]
 mod compact_regression_tests;
