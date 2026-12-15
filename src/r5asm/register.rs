@@ -181,6 +181,7 @@ impl Register {
         from_abi.insert("FFLAGS", 0x001);
         from_abi.insert("FRM", 0x002);
         from_abi.insert("FCSR", 0x003);
+        from_abi.insert("SSP", 0x011);
         from_abi.insert("JVT", 0x017);
 
         from_abi.insert("SSTATUS", 0x100);
@@ -190,14 +191,29 @@ impl Register {
         from_abi.insert("STVEC", 0x105);
         from_abi.insert("SCOUNTEREN", 0x106);
         from_abi.insert("SENVCFG", 0x10A);
+        from_abi.insert("SSTATEEN0", 0x10C);
 
         from_abi.insert("SSCRATCH", 0x140);
         from_abi.insert("SEPC", 0x141);
         from_abi.insert("SCAUSE", 0x142);
         from_abi.insert("STVAL", 0x143);
         from_abi.insert("SIP", 0x144);
+        from_abi.insert("SCTRCTL", 0x14E);
+        from_abi.insert("SCTRSTATUS", 0x14F);
+        from_abi.insert("SCTRDEPTH", 0x15F);
 
         from_abi.insert("SATP", 0x180);
+
+        from_abi.insert("VSSTATUS", 0x200);
+        from_abi.insert("VSIE", 0x204);
+        from_abi.insert("VSTVEC", 0x205);
+        from_abi.insert("VSSCRATCH", 0x240);
+        from_abi.insert("VSEPC", 0x241);
+        from_abi.insert("VSCAUSE", 0x242);
+        from_abi.insert("VSTVAL", 0x243);
+        from_abi.insert("VSIP", 0x244);
+        from_abi.insert("VSCTRCTL", 0x24E);
+        from_abi.insert("VSATP", 0x280);
 
         from_abi.insert("MSTATUS", 0x300);
         from_abi.insert("MSSTATUS", 0x300);
@@ -208,9 +224,11 @@ impl Register {
         from_abi.insert("MTVEC", 0x305);
         from_abi.insert("MCOUNTEREN", 0x306);
         from_abi.insert("MENVCFG", 0x30A);
+        from_abi.insert("MSTATEEN0", 0x30C);
         from_abi.insert("MSTATUSH", 0x310);
         from_abi.insert("MSSTATUSH", 0x310);
         from_abi.insert("MENVCFGH", 0x31A);
+        from_abi.insert("MSTATEEN0H", 0x31C);
 
         from_abi.insert("MCOUNTINHIBIT", 0x320);
 
@@ -252,6 +270,29 @@ impl Register {
         from_abi.insert("MIP", 0x344);
         from_abi.insert("MTINST", 0x34A);
         from_abi.insert("MTVAL2", 0x34B);
+        from_abi.insert("MCTRCTL", 0x34E);
+
+        from_abi.insert("HSTATUS", 0x600);
+        from_abi.insert("HEDELEG", 0x602);
+        from_abi.insert("HIDELEG", 0x603);
+        from_abi.insert("HIE", 0x604);
+        from_abi.insert("HCOUNTEREN", 0x606);
+        from_abi.insert("HGEIE", 0x607);
+        from_abi.insert("HENVCFG", 0x60A);
+        from_abi.insert("HSTATEEN0", 0x60C);
+        from_abi.insert("HENVCFGH", 0x61A);
+        from_abi.insert("HSTATEEN0H", 0x61C);
+        from_abi.insert("HTVAL", 0x643);
+        from_abi.insert("HIP", 0x644);
+        from_abi.insert("HVIP", 0x645);
+        from_abi.insert("HTINST", 0x64A);
+        from_abi.insert("HGATP", 0x680);
+        from_abi.insert("HGEIP", 0xE12);
+
+        from_abi.insert("MNSCRATCH", 0x740);
+        from_abi.insert("MNEPC", 0x741);
+        from_abi.insert("MNCAUSE", 0x742);
+        from_abi.insert("MNSTATUS", 0x744);
 
         from_abi.insert("PMPCFG0", 0x3A0);
         from_abi.insert("PMPCFG1", 0x3A1);
@@ -531,11 +572,16 @@ impl Register {
         }
         matches!(
             normalized.as_str(),
-            "SSTATUS" | "SEDELEG" | "SIDELEG" | "SIE" | "STVEC" | "SCOUNTEREN"
-                | "SSCRATCH" | "SEPC" | "SCAUSE" | "STVAL" | "SIP"
+            "SSTATUS" | "SEDELEG" | "SIDELEG" | "SIE" | "STVEC" | "SCOUNTEREN" | "SENVCFG" | "SSTATEEN0"
+                | "SSCRATCH" | "SEPC" | "SCAUSE" | "STVAL" | "SIP" | "SCTRCTL" | "SCTRSTATUS" | "SCTRDEPTH"
                 | "SATP"
+                | "VSSTATUS" | "VSIE" | "VSTVEC" | "VSSCRATCH" | "VSEPC" | "VSCAUSE" | "VSTVAL" | "VSIP" | "VSCTRCTL" | "VSATP"
+                | "HSTATUS" | "HEDELEG" | "HIDELEG" | "HIE" | "HCOUNTEREN" | "HGEIE" | "HENVCFG" | "HENVCFGH"
+                | "HSTATEEN0" | "HSTATEEN0H" | "HTVAL" | "HIP" | "HVIP" | "HTINST" | "HGATP" | "HGEIP"
                 | "MSTATUS" | "MSSTATUS" | "MISA" | "MEDELEG" | "MIDELEG" | "MIE" | "MTVEC" | "MCOUNTEREN" | "MSTATUSH" | "MSSTATUSH"
-                | "MSCRATCH" | "MSCRACTH" | "MEPC" | "MCAUSE" | "MTVAL" | "MIP" | "MTINST" | "MTVAL2"
+                | "MENVCFG" | "MENVCFGH" | "MSTATEEN0" | "MSTATEEN0H"
+                | "MSCRATCH" | "MSCRACTH" | "MEPC" | "MCAUSE" | "MTVAL" | "MIP" | "MTINST" | "MTVAL2" | "MCTRCTL"
+                | "MNSCRATCH" | "MNEPC" | "MNCAUSE" | "MNSTATUS"
                 | "MCOUNTINHIBIT"
                 | "TSELECT" | "TDATA1" | "TDATA2" | "TDATA3"
                 | "DCSR" | "DPC" | "DSCRATCH0" | "DSCRATCH1"
@@ -544,7 +590,8 @@ impl Register {
                 | "CYCLE"  |  "TIME"  |  "INSTRET"
                 | "CYCLEH"  |  "TIMEH"  |  "INSTRETH"
                 | "MVENDORID"  |  "MARCHID"  |  "MIMPID"  |  "MHARTID"
-                | "FFLAGS" | "FRM" | "FCSR" 
+                | "FFLAGS" | "FRM" | "FCSR" | "SSP" | "JVT"
+                | "VSTART" | "VXSAT" | "VXRM" | "VCSR" | "VL" | "VTYPE" | "VLENB"
         )
     }
 

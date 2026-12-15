@@ -205,3 +205,120 @@ fromhost:
     assert_eq!(u16::from_le_bytes(elf32[48..50].try_into().unwrap()), 4);
     assert_eq!(u16::from_le_bytes(elf32[50..52].try_into().unwrap()), 1);
 }
+
+#[test]
+fn encodes_chapter33_cfi_and_privileged_ch18_hypervisor_sctr_smrnmi() {
+    let asm = "\
+lpad 0
+lpad 0x12345
+lpad 0xfffff
+sspush x1
+sspush t0
+sspopchk ra
+sspopchk x5
+ssrdp a0
+ssamoswap.w a0, a1, (a2)
+ssamoswap.w.aqrl a0, a1, 0(a2)
+ssamoswap.d a0, a1, (a2)
+ssamoswap.d.aq a0, a1, (a2)
+ssamoswap.d.rl zero, ra, (sp)
+sctrclr
+hlv.b a0, (a1)
+hlv.bu a0, 0(a1)
+hlv.h a0, (a1)
+hlv.hu a0, (a1)
+hlv.w a0, (a1)
+hlv.wu a0, (a1)
+hlv.d a0, (a1)
+hlvx.hu a0, (a1)
+hlvx.wu a0, (a1)
+hsv.b a0, (a1)
+hsv.h a0, 0(a1)
+hsv.w a0, (a1)
+hsv.d a0, (a1)
+csrrs a0, ssp, zero
+csrrs a1, hstatus, zero
+csrrs a2, vsatp, zero
+csrrs a3, hgatp, zero
+csrrs a4, mnepc, zero
+csrrs a5, mncause, zero
+csrrs a6, mnstatus, zero
+csrrs a7, mstateen0, zero";
+    let words = text_words(asm, 8);
+    assert_eq!(
+        words,
+        vec![
+            0x0000_0017,
+            0x1234_5017,
+            0xFFFF_F017,
+            0xCE10_4073,
+            0xCE50_4073,
+            0xCDC0_C073,
+            0xCDC2_C073,
+            0xCDC0_4573,
+            0x48B6_252F,
+            0x4EB6_252F,
+            0x48B6_352F,
+            0x4CB6_352F,
+            0x4A11_302F,
+            0x1040_0073,
+            0x6005_C573,
+            0x6015_C573,
+            0x6405_C573,
+            0x6415_C573,
+            0x6805_C573,
+            0x6815_C573,
+            0x6C05_C573,
+            0x6435_C573,
+            0x6835_C573,
+            0x62A5_C073,
+            0x66A5_C073,
+            0x6AA5_C073,
+            0x6EA5_C073,
+            0x0110_2573,
+            0x6000_25F3,
+            0x2800_2673,
+            0x6800_26F3,
+            0x7410_2773,
+            0x7420_27F3,
+            0x7440_2873,
+            0x30C0_28F3,
+        ]
+    );
+
+    // Verify compressed c.sspush (0x6081) + c.sspopchk (0x6281) emit exact 16-bit halfwords and set EF_RISCV_RVC (bit 0)
+    let c_src = ".text\n_start:\nc.sspush x1\nc.sspopchk x5\n";
+    let elf64 = build_elf(c_src, 8).unwrap();
+    let elf32 = build_elf(c_src, 4).unwrap();
+    assert_eq!(u32::from_le_bytes(elf64[48..52].try_into().unwrap()) & 1, 1);
+    assert_eq!(u32::from_le_bytes(elf32[36..40].try_into().unwrap()) & 1, 1);
+    assert_eq!(text_words("c.sspush ra\nc.sspopchk t0", 8), vec![0x6281_6081]);
+    assert_eq!(text_words("c.sspush x1\nc.sspopchk x5", 4), vec![0x6281_6081]);
+    assert_eq!(text_words("hlvx.wu a0, (a1)", 4), vec![0x6835_C573]);
+}
+
+#[test]
+fn rejects_invalid_cfi_and_rv64_only_hypervisor_instructions() {
+    for bad_rv64 in [
+        ".text\n_start:\nlpad -1\n",
+        ".text\n_start:\nlpad 0x100000\n",
+        ".text\n_start:\nsspush a0\n",
+        ".text\n_start:\nsspopchk a0\n",
+        ".text\n_start:\nssrdp zero\n",
+        ".text\n_start:\nc.sspush x5\n",
+        ".text\n_start:\nc.sspopchk x1\n",
+        ".text\n_start:\nssamoswap.w a0, a1, 4(a2)\n",
+        ".text\n_start:\nhlv.w a0, 4(a1)\n",
+        ".text\n_start:\nhsv.w a0, -4(a1)\n",
+    ] {
+        assert!(build_elf(bad_rv64, 8).is_err(), "expected failure for:\n{bad_rv64}");
+    }
+    for bad_rv32 in [
+        ".text\n_start:\nssamoswap.d a0, a1, (a2)\n",
+        ".text\n_start:\nhlv.wu a0, (a1)\n",
+        ".text\n_start:\nhlv.d a0, (a1)\n",
+        ".text\n_start:\nhsv.d a0, (a1)\n",
+    ] {
+        assert!(build_elf(bad_rv32, 4).is_err(), "expected RV32 failure for:\n{bad_rv32}");
+    }
+}

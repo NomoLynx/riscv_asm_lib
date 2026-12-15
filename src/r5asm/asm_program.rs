@@ -1076,9 +1076,15 @@ impl AsmProgram {
                         BasicInstructionExtensions::RvVInstructions
                             | BasicInstructionExtensions::RvZfaInstructions
                             | BasicInstructionExtensions::RvExtAtomicsInstructions
-                            | BasicInstructionExtensions::RvSysCmoQInstructions
                     )
                 {
+                    continue;
+                }
+                if inc.inc_extensions_and_type == BasicInstructionExtensions::RvSysCmoQInstructions {
+                    if super::sys_cmo_q_instructions::is_compressed(inc) {
+                        elf_file.header.set_e_flags(elf_file.header.get_e_flags() | 1);
+                        break;
+                    }
                     continue;
                 }
                 if inc.inc_extensions_and_type == BasicInstructionExtensions::RvHintsMopInstructions {

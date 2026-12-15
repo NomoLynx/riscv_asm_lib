@@ -58,6 +58,45 @@ fn parse_rm(opt: Option<&str>, default_rm: u32, mnemonic: &str) -> Result<u32, A
     }
 }
 
+fn split_amo_order_suffix(raw: &str) -> (String, Option<&'static str>) {
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("ssamoswap.") {
+        for (suffix, order) in [(".aqrl", "aqrl"), (".aq", "aq"), (".rl", "rl")] {
+            if lower.ends_with(suffix) {
+                return (lower[..lower.len() - suffix.len()].to_string(), Some(order));
+            }
+        }
+    }
+    (lower, None)
+}
+
+fn parse_amo_order(opt: Option<&str>, mnemonic: &str) -> Result<u32, AsmError> {
+    match opt.map(|s| s.to_ascii_lowercase()).as_deref() {
+        None => Ok(0b00),
+        Some("rl") | Some("rel") => Ok(0b01),
+        Some("aq") => Ok(0b10),
+        Some("aqrl") | Some("aqrel") => Ok(0b11),
+        Some(other) => Err(invalid(format!(
+            "invalid atomic ordering '{other}' in '{mnemonic}'"
+        ))),
+    }
+}
+
+pub(super) fn is_compressed(instruction: &Instruction) -> bool {
+    matches!(
+        instruction.name.to_ascii_lowercase().as_str(),
+        "c.sspush" | "c.sspopchk"
+    )
+}
+
+pub(super) fn size_bytes(instruction: &Instruction) -> usize {
+    if is_compressed(instruction) {
+        2
+    } else {
+        4
+    }
+}
+
 fn parse_mem_pair<'a>(
     mnemonic: &str,
     mem_pair: &Pair<'a, Rule>,
@@ -86,22 +125,35 @@ pub(super) fn parse(pair: &Pair<Rule>, target_bytes: u8) -> Result<Instruction, 
         .into_inner()
         .map(|x| (x.as_rule(), x))
         .collect::<Vec<_>>();
-    let name = rules
+    let raw_name = rules
         .first()
         .ok_or_else(|| invalid("missing instruction mnemonic"))?
         .1
         .as_str()
         .to_ascii_lowercase();
+    let (name, suffix_order) = split_amo_order_suffix(&raw_name);
+    let inc_type = if name.starts_with("c.") {
+        InstructionTypes::COMPACT
+    } else {
+        InstructionTypes::UnKnown
+    };
 
     let mut instruction = Instruction::new(
         name.clone(),
-        InstructionTypes::UnKnown,
+        inc_type,
         BasicInstructionExtensions::RvSysCmoQInstructions,
     );
     instruction.zc_target_bytes = Some(target_bytes);
+    if let Some(ord) = suffix_order {
+        instruction.option = Some(ord.to_string());
+    }
 
     match rules.as_slice() {
         [_] => {}
+        [_, (Rule::integer, imm_p)] => {
+            let val = pair_to_i64(imm_p)?;
+            instruction.set_imm(Some(val.to_string().into()));
+        }
         [_, (Rule::atomic_mem_addr, mem)] => {
             let (off, base) = parse_mem_pair(&name, mem)?;
             instruction.set_r1(&base);
@@ -115,6 +167,26 @@ pub(super) fn parse(pair: &Pair<Rule>, target_bytes: u8) -> Result<Instruction, 
             instruction.set_r0(r0);
             instruction.set_r1(&base);
             instruction.set_imm(Some(off.to_string().into()));
+        }
+        [_, (Rule::registers, rd), (Rule::registers, rs2), (Rule::atomic_mem_addr, mem)] => {
+            let (off, base) = parse_mem_pair(&name, mem)?;
+            instruction.set_r0(rd);
+            instruction.set_r1(&base);
+            instruction.set_r2(rs2);
+            instruction.set_imm(Some(off.to_string().into()));
+        }
+        [_, (Rule::registers, rd), (Rule::registers, rs2), (Rule::atomic_mem_addr, mem), (Rule::option, opt)] => {
+            if suffix_order.is_some() {
+                return Err(invalid(format!(
+                    "duplicate atomic ordering specifier on '{raw_name}'"
+                )));
+            }
+            let (off, base) = parse_mem_pair(&name, mem)?;
+            instruction.set_r0(rd);
+            instruction.set_r1(&base);
+            instruction.set_r2(rs2);
+            instruction.set_imm(Some(off.to_string().into()));
+            instruction.set_option(opt);
         }
         [_, (Rule::registers, r0), (Rule::registers, r1), (Rule::integer, imm_p)] => {
             let off = pair_to_i64(imm_p)?;
@@ -185,12 +257,13 @@ pub(super) fn emit(instruction: &Instruction, offset: usize) -> Result<Vec<Machi
             return Ok(vec![MachineCode::new(0x01D0_0073, offset)]);
         }
         // Privileged Chapter 18 zero-operand system instructions
-        "mret" | "sret" | "mnret" | "wfi" | "sfence.w.inval" | "sfence.inval.ir" => {
-            if instruction.r0_name.is_some() || instruction.r1_name.is_some() {
+        "mret" | "sret" | "mnret" | "sctrclr" | "wfi" | "sfence.w.inval" | "sfence.inval.ir" => {
+            if instruction.r0_name.is_some() || instruction.r1_name.is_some() || instruction.get_imm().is_some() {
                 return Err(invalid(format!("'{name}' takes no operands")));
             }
             let word: u32 = match name.as_str() {
                 "sret" => 0x1020_0073,
+                "sctrclr" => 0x1040_0073,
                 "mret" => 0x3020_0073,
                 "mnret" => 0x7020_0073,
                 "wfi" => 0x1050_0073,
@@ -198,6 +271,150 @@ pub(super) fn emit(instruction: &Instruction, offset: usize) -> Result<Vec<Machi
                 "sfence.inval.ir" => 0x1810_0073,
                 _ => unreachable!(),
             };
+            return Ok(vec![MachineCode::new(word, offset)]);
+        }
+        // Chapter 33: Zicfilp landing pad (LPAD uimm20 -> AUIPC x0, uimm20)
+        "lpad" => {
+            if instruction.r0_name.is_some() || instruction.r1_name.is_some() || opt.is_some() {
+                return Err(invalid("'lpad' takes a single 20-bit unsigned immediate"));
+            }
+            let uimm20 = instruction.imm_to_i64()?;
+            if !(0..=0xFFFFF).contains(&uimm20) {
+                return Err(invalid(format!(
+                    "'lpad' immediate {uimm20} out of 20-bit unsigned range [0, 0xfffff]"
+                )));
+            }
+            let word = ((uimm20 as u32) << 12) | 0x0000_0017;
+            return Ok(vec![MachineCode::new(word, offset)]);
+        }
+        // Chapter 33: Zicfiss 32-bit shadow-stack push/popchk/read
+        "sspush" | "sspopchk" => {
+            if instruction.r1_name.is_some() || instruction.get_imm().is_some() || opt.is_some() {
+                return Err(invalid(format!("'{name}' takes a single link register (x1 or x5)")));
+            }
+            let reg = parse_gpr(instruction.r0_name.as_ref(), &name)?;
+            if !matches!(reg, 1 | 5) {
+                return Err(invalid(format!(
+                    "'{name}' only supports link registers x1 (ra) or x5 (t0)"
+                )));
+            }
+            let word = if name == "sspush" {
+                0xCE00_4073 | (reg << 20)
+            } else {
+                0xCDC0_4073 | (reg << 15)
+            };
+            return Ok(vec![MachineCode::new(word, offset)]);
+        }
+        "ssrdp" => {
+            if instruction.r1_name.is_some() || instruction.get_imm().is_some() || opt.is_some() {
+                return Err(invalid("'ssrdp' takes a single non-zero destination register"));
+            }
+            let rd = parse_gpr(instruction.r0_name.as_ref(), &name)?;
+            if rd == 0 {
+                return Err(invalid("'ssrdp' destination register rd must not be x0"));
+            }
+            let word = 0xCDC0_4073 | (rd << 7);
+            return Ok(vec![MachineCode::new(word, offset)]);
+        }
+        // Chapter 33: Zicfiss + Zcmop 16-bit compressed shadow-stack push/popchk
+        "c.sspush" => {
+            if instruction.r1_name.is_some() || instruction.get_imm().is_some() || opt.is_some() {
+                return Err(invalid("'c.sspush' takes operand x1 (ra)"));
+            }
+            let reg = parse_gpr(instruction.r0_name.as_ref(), &name)?;
+            if reg != 1 {
+                return Err(invalid("'c.sspush' only supports register x1 (ra)"));
+            }
+            return Ok(vec![MachineCode::new_u16(0x6081, offset)]);
+        }
+        "c.sspopchk" => {
+            if instruction.r1_name.is_some() || instruction.get_imm().is_some() || opt.is_some() {
+                return Err(invalid("'c.sspopchk' takes operand x5 (t0)"));
+            }
+            let reg = parse_gpr(instruction.r0_name.as_ref(), &name)?;
+            if reg != 5 {
+                return Err(invalid("'c.sspopchk' only supports register x5 (t0)"));
+            }
+            return Ok(vec![MachineCode::new_u16(0x6281, offset)]);
+        }
+        // Chapter 33: Zicfiss shadow-stack atomic swap
+        "ssamoswap.w" | "ssamoswap.d" => {
+            if name == "ssamoswap.d" && target_bytes != 8 {
+                return Err(invalid("'ssamoswap.d' is RV64-only"));
+            }
+            let disp = instruction.imm_to_i64().unwrap_or(0);
+            if disp != 0 {
+                return Err(invalid(format!(
+                    "'{name}' memory offset must be 0, got {disp}"
+                )));
+            }
+            let rd = parse_gpr(instruction.r0_name.as_ref(), &name)?;
+            let rs1 = parse_gpr(instruction.r1_name.as_ref(), &name)?;
+            let rs2 = parse_gpr(instruction.r2_name.as_ref(), &name)?;
+            let aqrl = parse_amo_order(opt, &name)?;
+            let funct3: u32 = if name == "ssamoswap.w" { 2 } else { 3 };
+            let word = (((0x09 << 2) | aqrl) << 25)
+                | (rs2 << 20)
+                | (rs1 << 15)
+                | (funct3 << 12)
+                | (rd << 7)
+                | 0x2F;
+            return Ok(vec![MachineCode::new(word, offset)]);
+        }
+        // Privileged Chapter 18: Hypervisor virtual-machine loads & stores
+        "hlv.b" | "hlv.bu" | "hlv.h" | "hlv.hu" | "hlvx.hu" | "hlv.w" | "hlv.wu" | "hlvx.wu" | "hlv.d" => {
+            if matches!(name.as_str(), "hlv.wu" | "hlv.d") && target_bytes != 8 {
+                return Err(invalid(format!("'{name}' is RV64-only")));
+            }
+            if instruction.r2_name.is_some() || opt.is_some() {
+                return Err(invalid(format!("'{name}' takes rd, (rs1)")));
+            }
+            let disp = instruction.imm_to_i64().unwrap_or(0);
+            if disp != 0 {
+                return Err(invalid(format!(
+                    "'{name}' memory offset must be 0, got {disp}"
+                )));
+            }
+            let rd = parse_gpr(instruction.r0_name.as_ref(), &name)?;
+            let rs1 = parse_gpr(instruction.r1_name.as_ref(), &name)?;
+            let (f7, rs2_sel): (u32, u32) = match name.as_str() {
+                "hlv.b" => (0x30, 0x00),
+                "hlv.bu" => (0x30, 0x01),
+                "hlv.h" => (0x32, 0x00),
+                "hlv.hu" => (0x32, 0x01),
+                "hlvx.hu" => (0x32, 0x03),
+                "hlv.w" => (0x34, 0x00),
+                "hlv.wu" => (0x34, 0x01),
+                "hlvx.wu" => (0x34, 0x03),
+                "hlv.d" => (0x36, 0x00),
+                _ => unreachable!(),
+            };
+            let word = (f7 << 25) | (rs2_sel << 20) | (rs1 << 15) | (4 << 12) | (rd << 7) | 0x73;
+            return Ok(vec![MachineCode::new(word, offset)]);
+        }
+        "hsv.b" | "hsv.h" | "hsv.w" | "hsv.d" => {
+            if name == "hsv.d" && target_bytes != 8 {
+                return Err(invalid("'hsv.d' is RV64-only"));
+            }
+            if instruction.r2_name.is_some() || opt.is_some() {
+                return Err(invalid(format!("'{name}' takes rs2, (rs1)")));
+            }
+            let disp = instruction.imm_to_i64().unwrap_or(0);
+            if disp != 0 {
+                return Err(invalid(format!(
+                    "'{name}' memory offset must be 0, got {disp}"
+                )));
+            }
+            let rs2 = parse_gpr(instruction.r0_name.as_ref(), &name)?;
+            let rs1 = parse_gpr(instruction.r1_name.as_ref(), &name)?;
+            let f7: u32 = match name.as_str() {
+                "hsv.b" => 0x31,
+                "hsv.h" => 0x33,
+                "hsv.w" => 0x35,
+                "hsv.d" => 0x37,
+                _ => unreachable!(),
+            };
+            let word = (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (4 << 12) | 0x73;
             return Ok(vec![MachineCode::new(word, offset)]);
         }
         // Privileged virtual-memory fences (0, 1, or 2 GPRs for *fence.*, exact 2 GPRs for *inval.*)
