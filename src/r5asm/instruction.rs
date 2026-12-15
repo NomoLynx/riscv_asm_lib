@@ -695,10 +695,13 @@ impl Instruction {
                     | "fmv.x.d"
                     | "fmv.d.x"
             );
+        let rv64_or_wider = extention_type == BasicInstructionExtensions::RvVInstructions
+            && lower_name.ends_with("ei64.v");
         let rv128_only = extention_type == BasicInstructionExtensions::Rv64a128aInstructions
             && lower_name.ends_with(".q");
         if (rv32_only && *config.get_build_target() != 4)
             || (rv64_only && *config.get_build_target() != 8)
+            || (rv64_or_wider && *config.get_build_target() < 8)
             || (rv128_only && *config.get_build_target() != 16)
         {
             return Err(AsmError::GeneralError(
