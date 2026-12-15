@@ -1110,6 +1110,9 @@ impl AsmProgram {
         // conslidate all data into byte vec
         let mut elf_file = ElfFile::new();
         self.set_compact_elf_flag(&mut elf_file)?;
+        if self.calculate_options().has_rve() {
+            elf_file.header.set_e_flags((elf_file.header.get_e_flags() & !0x6) | 0x8);
+        }
         elf_file.set_entry_point(self.get_entry_address2()? as u64);
         let text_segment = & segment_headers[SectionType::Text];
         let data_segment = & segment_headers[SectionType::Data];
@@ -1156,6 +1159,9 @@ impl AsmProgram {
         // conslidate all data into byte vec
         let mut elf_file = ElfFile::new();
         self.set_compact_elf_flag(&mut elf_file)?;
+        if self.calculate_options().has_rve() {
+            elf_file.header.set_e_flags((elf_file.header.get_e_flags() & !0x6) | 0x8);
+        }
         let mut section_structure = ElfSectionStructure::default();
         let linker_config = config.get_linker_config();
 
@@ -1492,6 +1498,9 @@ impl AsmProgram {
             return Ok(Vec::default());
         }
 
+        let code_option = self.calculate_options();
+        super::rve_validation::validate(inc, regs, &code_option)?;
+
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
             return emit_vector_instruction(inc, regs, inc_offset);
         }
@@ -1507,7 +1516,6 @@ impl AsmProgram {
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvExtAtomicsInstructions {
             return super::ext_atomics_instructions::emit(inc, inc_offset);
         }
-        let code_option = self.calculate_options();
         super::zfinx_validation::validate(inc, regs, build_target, &code_option)?;
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvSysCmoQInstructions {
             return super::sys_cmo_q_instructions::emit(inc, inc_offset);

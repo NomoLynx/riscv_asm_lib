@@ -282,7 +282,7 @@ impl ElfFile {
         bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
         bytes[24..28].copy_from_slice(&narrow(self.header.get_e_entry())?.to_le_bytes());
         bytes[28..32].copy_from_slice(&52u32.to_le_bytes());
-        bytes[36..40].copy_from_slice(&(self.header.get_e_flags() & 1).to_le_bytes());
+        bytes[36..40].copy_from_slice(&(self.header.get_e_flags() & 0x9).to_le_bytes());
         bytes[40..42].copy_from_slice(&52u16.to_le_bytes());
         bytes[42..44].copy_from_slice(&32u16.to_le_bytes());
         bytes[44..46].copy_from_slice(&count.to_le_bytes());
