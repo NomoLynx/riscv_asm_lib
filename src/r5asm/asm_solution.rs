@@ -496,6 +496,17 @@ impl ASMSolution {
         }
 
         if let Some(value) = properties
+            .get("enable_htif")
+            .or_else(|| properties.get("linker_enable_htif"))
+            .or_else(|| properties.get("htif"))
+            .or_else(|| properties.get("linker_htif"))
+        {
+            config
+                .get_linker_config_mut()
+                .set_enable_htif(string_to_bool(value));
+        }
+
+        if let Some(value) = properties
             .get("soname")
             .or_else(|| properties.get("linker_soname"))
         {
