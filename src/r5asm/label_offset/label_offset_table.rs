@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt::Debug;
 
 use super::*;
@@ -11,15 +12,23 @@ use super::*;
 #[derive(Clone)]
 pub struct LabelOffsetTable {
     entries: Vec<LabelOffsetTableEntry>,
+    by_real_name: HashMap<String, Vec<usize>>,
 }
 
 impl LabelOffsetTable {
     pub fn new() -> Self {
-        LabelOffsetTable { entries: Vec::new() }
+        LabelOffsetTable {
+            entries: Vec::new(),
+            by_real_name: HashMap::new(),
+        }
     }
 
     pub fn add_entry(&mut self, label: String, offset: usize, sequence_number: usize, related_label: &str) {
-        self.entries.push(LabelOffsetTableEntry::new(label.into(), offset, sequence_number, related_label))
+        let entry = LabelOffsetTableEntry::new(label.into(), offset, sequence_number, related_label);
+        let idx = self.entries.len();
+        let real_name = entry.label.get_real_name().to_string();
+        self.entries.push(entry);
+        self.by_real_name.entry(real_name).or_default().push(idx);
     }
 
     pub fn get_offset(&self, label: &str, offset : usize, related_label: Option<&String>) -> Option<usize> {
@@ -29,7 +38,10 @@ impl LabelOffsetTable {
             back
         } 
         else if target_label.is_normal() {
-            self.entries.iter().find(|entry| entry.label == target_label).map(|entry| entry.offset)
+            self.by_real_name
+                .get(target_label.get_real_name())
+                .and_then(|idxs| idxs.first())
+                .map(|&idx| self.entries[idx].offset)
         }
         else {
             let (back, foward) = self.get_back_forward_label_offset(label, offset, related_label);
@@ -44,9 +56,10 @@ impl LabelOffsetTable {
             // if the label is not found, 
             // try to find the label with the same name
             if r.is_none() {
-                self.entries().iter()
-                    .find(|entry| entry.label == target_label)
-                    .map(|entry| entry.offset)
+                self.by_real_name
+                    .get(target_label.get_real_name())
+                    .and_then(|idxs| idxs.first())
+                    .map(|&idx| self.entries[idx].offset)
             }
             else {
                 r
@@ -59,17 +72,31 @@ impl LabelOffsetTable {
     }
 
     pub fn contains_key(&self, label: &str) -> bool {
-        self.entries.iter().any(|entry| entry.label == label.into())
+        let target = LabelIndicator::from(label);
+        self.by_real_name
+            .get(target.get_real_name())
+            .is_some_and(|v| !v.is_empty())
     }
 
     pub fn get_back_forward_label_offset(&self, label: &str, offset : usize, related_label: Option<&String>) -> (Option<usize>, Option<usize>) {
         let mut back_offset = None;
         let mut forward_offset = None;
 
+        let target = LabelIndicator::from(label);
+        let Some(idxs) = self.by_real_name.get(target.get_real_name()) else {
+            return (None, None);
+        };
+        let related_target = related_label.map(|s| LabelIndicator::from(s.as_str()));
+
         // get a list of entries with the label and sorted by sequence number
-        let mut entries: Vec<&LabelOffsetTableEntry> = self.entries.iter()
-            .filter(|entry| entry.label == label.into() && 
-                                                    (related_label.is_none() || entry.label == related_label.unwrap().into()) )
+        let mut entries: Vec<&LabelOffsetTableEntry> = idxs
+            .iter()
+            .map(|&idx| &self.entries[idx])
+            .filter(|entry| {
+                related_target
+                    .as_ref()
+                    .is_none_or(|rel| &entry.label == rel)
+            })
             .collect();
 
         entries.sort_by_key(|entry| entry.sequence_number);
@@ -91,13 +118,11 @@ impl LabelOffsetTable {
     pub fn get_single_label_offset(&self, label: &str, offset_option : Option<usize>) -> Option<usize> {
         let target_label = LabelIndicator::from(label);
         if target_label.is_normal() {
-            let found_items = self.entries.iter().filter(|entry| entry.label == target_label).collect::<Vec<_>>();
-            if found_items.len() == 1 {
-                Some(found_items[0].offset)
-            } else if found_items.is_empty() {
-                None
-            } else {
-                panic!("Multiple entries found for label '{}'", label);
+            match self.by_real_name.get(target_label.get_real_name()) {
+                Some(idxs) if idxs.len() == 1 => Some(self.entries[idxs[0]].offset),
+                None => None,
+                Some(idxs) if idxs.is_empty() => None,
+                Some(_) => panic!("Multiple entries found for label '{}'", label),
             }
         } else {
             if let Some(offset) = offset_option {
@@ -119,27 +144,30 @@ impl LabelOffsetTable {
 
     /// set a label to global
     pub fn set_label_global(&mut self, label: &str) {
-        for entry in self.entries.iter_mut() {
-            if entry.label == label.into() {
-                entry.set_global();
+        let target = LabelIndicator::from(label);
+        if let Some(idxs) = self.by_real_name.get(target.get_real_name()) {
+            for &idx in idxs {
+                self.entries[idx].set_global();
             }
         }
     }
 
     /// set the size of a label (e.g. function size)
     pub fn set_label_size(&mut self, label: &str, size:usize) {
-        for entry in self.entries.iter_mut() {
-            if entry.label == label.into() {
-                entry.meta_data.set_size(size.into());
+        let target = LabelIndicator::from(label);
+        if let Some(idxs) = self.by_real_name.get(target.get_real_name()) {
+            for &idx in idxs {
+                self.entries[idx].meta_data.set_size(size.into());
             }
         }
     }
 
     /// set the metadata kind for a label, e.g. @function or @object
     pub fn set_label_type(&mut self, label: &str, metadata_type: SectionMetaDataType) {
-        for entry in self.entries.iter_mut() {
-            if entry.label == label.into() {
-                entry.meta_data.set_label_type(metadata_type.clone());
+        let target = LabelIndicator::from(label);
+        if let Some(idxs) = self.by_real_name.get(target.get_real_name()) {
+            for &idx in idxs {
+                self.entries[idx].meta_data.set_label_type(metadata_type.clone());
             }
         }
     }

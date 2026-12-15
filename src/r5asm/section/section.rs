@@ -82,15 +82,12 @@ impl Section {
     /// get labels and the next item which is an instruction
     pub (crate) fn get_labels_and_next_items(&self) -> Vec<(&SectionItem2, Option<&SectionItem2>)> {
         let mut r = Vec::default();
-        for n in self.section_items.iter() {
-            if n.is_label() {
-                if let Some(_label) = n.get_label() {
-                    if let Some(next_item) = self.section_items.iter().find(|x| x.is_inc() && x.get_offset() > n.get_offset()) {
-                        r.push((n, Some(next_item)));
-                    } else {
-                        r.push((n, None));
-                    }
-                }
+        for (idx, n) in self.section_items.iter().enumerate() {
+            if n.is_label() && n.get_label().is_some() {
+                let next_item = self.section_items[idx + 1..]
+                    .iter()
+                    .find(|x| x.is_inc() && x.get_offset() > n.get_offset());
+                r.push((n, next_item));
             }
         }
 

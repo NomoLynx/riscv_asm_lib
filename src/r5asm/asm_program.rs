@@ -380,11 +380,9 @@ impl AsmProgram {
         let regs = Register::new();
         for section in self.sections.iter_mut() {
             if section.get_section_type() == SectionType::Text {
-                let mut new_item_list = Vec::default();
-                let items = section.get_all_items_mut();
-                while !items.is_empty() {
-                    let mut item = items.remove(0);
-
+                let old_items = std::mem::take(section.get_all_items_mut());
+                let mut new_item_list = Vec::with_capacity(old_items.len());
+                for mut item in old_items {
                     //replace the equ value
                     Self::replace_equ(&mut item, &equals, config)?;
 
@@ -416,10 +414,9 @@ impl AsmProgram {
         for section in self.sections.iter_mut() {
             if section.get_section_type() == SectionType::Text {
                 let labels = section.generate_label_and_offset();
-                let mut new_item_list = Vec::default();
-                let items = section.get_all_items_mut();
-                while !items.is_empty() {
-                    let item = items.remove(0);
+                let old_items = std::mem::take(section.get_all_items_mut());
+                let mut new_item_list = Vec::with_capacity(old_items.len());
+                for item in old_items {
                     if item.is_pseodu_inc() {
                         let new_items = Self::get_inc_from_pseudoinc_call(&item, &labels)?;
                         new_item_list.extend(new_items);
@@ -447,7 +444,7 @@ impl AsmProgram {
                         }
                         if let Some(displacement) = inc.get_imm_value_from_imm_string().filter(|value| *value != 0) {
                             if let Some(target) = item.get_offset().checked_add_signed(displacement as isize) {
-                                if instructions.iter().any(|candidate| candidate.get_offset() == target) {
+                                if instructions.binary_search_by_key(&target, |candidate| candidate.get_offset()).is_ok() {
                                     spans.push((item.get_offset().min(target), item.get_offset().max(target)));
                                 }
                             }
@@ -458,7 +455,9 @@ impl AsmProgram {
                 for item in section.get_all_items_mut() {
                     let offset = item.get_offset();
                     // Literal branches to existing instructions must keep their byte displacement.
-                    if protected_spans.iter().any(|&(start, end)| start <= offset && offset <= end) {
+                    if !protected_spans.is_empty()
+                        && protected_spans.iter().any(|&(start, end)| start <= offset && offset <= end)
+                    {
                         continue;
                     }
                     if let Some(inc) = item.get_inc() {
@@ -476,10 +475,9 @@ impl AsmProgram {
             let mut resolved_label_branches: Vec<(usize, String)> = Vec::new();
             if section.get_section_type() == SectionType::Text {
                 let labels = section.generate_label_and_offset();
-                let mut new_item_list = Vec::default();
-                let items = section.get_all_items_mut();
-                while !items.is_empty() {
-                    let item = items.remove(0);
+                let old_items = std::mem::take(section.get_all_items_mut());
+                let mut new_item_list = Vec::with_capacity(old_items.len());
+                for item in old_items {
                     if item.is_inc() {
                         let label_name = item
                             .get_inc()
@@ -1504,7 +1502,8 @@ impl AsmProgram {
         let mut code_bin = Vec::default();
         let regs = Register::new();
         let labels = self.get_labels()?;
-        let literal_words = self.calculate_options().has_zcmt_text_words();
+        let code_option = self.calculate_options();
+        let literal_words = code_option.has_zcmt_text_words();
         let duplicates = if literal_words {
             self.get_duplicated_text_labels()
         } else {
@@ -1525,7 +1524,13 @@ impl AsmProgram {
             for item in section.get_all_items() {
                 match item.get_item() {
                     SectionItem::Instruction(_) => {
-                        let mut machine_codes = self.get_machine_code_list_for_target(item, &regs, &labels, build_target)?;
+                        let mut machine_codes = self.get_machine_code_list_for_target_with_options(
+                            item,
+                            &regs,
+                            &labels,
+                            build_target,
+                            &code_option,
+                        )?;
                         code_bin.append(&mut machine_codes);
                     }
                     SectionItem::Directive(directive) if literal_words => {
@@ -1625,6 +1630,18 @@ impl AsmProgram {
     }
 
     pub fn get_machine_code_list_for_target(&self, item:&SectionItem2, regs:&Register, labels:&LabelTable, build_target:u8) -> Result<Vec<MachineCode>, AsmError> {
+        let code_option = self.calculate_options();
+        self.get_machine_code_list_for_target_with_options(item, regs, labels, build_target, &code_option)
+    }
+
+    fn get_machine_code_list_for_target_with_options(
+        &self,
+        item: &SectionItem2,
+        regs: &Register,
+        labels: &LabelTable,
+        build_target: u8,
+        code_option: &CodeOption,
+    ) -> Result<Vec<MachineCode>, AsmError> {
         let inc = item.get_inc().unwrap();
         let inc_offset = item.get_offset();
 
@@ -1632,8 +1649,7 @@ impl AsmProgram {
             return Ok(Vec::default());
         }
 
-        let code_option = self.calculate_options();
-        super::rve_validation::validate(inc, regs, &code_option)?;
+        super::rve_validation::validate(inc, regs, code_option)?;
 
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
             return emit_vector_instruction(inc, regs, inc_offset);
@@ -1650,7 +1666,7 @@ impl AsmProgram {
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvExtAtomicsInstructions {
             return super::ext_atomics_instructions::emit(inc, inc_offset);
         }
-        super::zfinx_validation::validate(inc, regs, build_target, &code_option)?;
+        super::zfinx_validation::validate(inc, regs, build_target, code_option)?;
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvSysCmoQInstructions {
             return super::sys_cmo_q_instructions::emit(inc, inc_offset);
         }
@@ -1708,7 +1724,7 @@ impl AsmProgram {
             InstructionTypes::I => {
                 let rd = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
                 if op_code == OpCode::Ld && build_target == 4 {
-                    if !self.calculate_options().has_zilsd() {
+                    if !code_option.has_zilsd() {
                         return Err(AsmError::GeneralError(
                             (file!(), line!()).into(),
                             "ld on RV32 requires .option arch, +zilsd".into(),
@@ -1882,7 +1898,7 @@ impl AsmProgram {
                                      else { op_code.get_funct3_str()? };
                 let r2 = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
                 if op_code == OpCode::Sd && build_target == 4 {
-                    if !self.calculate_options().has_zilsd() {
+                    if !code_option.has_zilsd() {
                         return Err(AsmError::GeneralError(
                             (file!(), line!()).into(),
                             "sd on RV32 requires .option arch, +zilsd".into(),
@@ -1927,7 +1943,7 @@ impl AsmProgram {
                 Ok(r)
             }
             InstructionTypes::COMPACT => {
-                let zclsd = self.calculate_options().has_zclsd();
+                let zclsd = code_option.has_zclsd();
                 let r = get_machine_code_from_compact_inc_with_zclsd(inc, inc_offset, regs, build_target, zclsd)?;
                 Ok([r].to_vec())
             }

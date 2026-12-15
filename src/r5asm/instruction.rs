@@ -13,9 +13,85 @@ use super::label_offset::*;
 use super::basic_instruction_extensions::BasicInstructionExtensions;
 use super::{code_gen_config::CodeGenConfiguration, macro_instruction::MacroArgs, opcode::OpCode, r5asm_pest::*, register::Register};
 
+use std::cell::RefCell;
 use std::fmt;
 use std::fmt::Display;
 use std::hash::Hasher;
+
+pub(super) struct ActiveLineIndex {
+    input_ptr: usize,
+    input_len: usize,
+    line_starts: Vec<usize>,
+    utf8_cont_prefix: Option<Vec<u32>>,
+}
+
+impl ActiveLineIndex {
+    fn new(input: &str) -> Self {
+        let bytes = input.as_bytes();
+        let mut line_starts = Vec::with_capacity(bytes.len() / 24 + 2);
+        line_starts.push(0);
+        for (idx, &b) in bytes.iter().enumerate() {
+            if b == b'\n' {
+                line_starts.push(idx + 1);
+            }
+        }
+        let utf8_cont_prefix = if input.is_ascii() {
+            None
+        } else {
+            let mut prefix = Vec::with_capacity(bytes.len() + 1);
+            let mut acc = 0u32;
+            prefix.push(0);
+            for &b in bytes {
+                if (b & 0xC0) == 0x80 {
+                    acc += 1;
+                }
+                prefix.push(acc);
+            }
+            Some(prefix)
+        };
+        Self {
+            input_ptr: input.as_ptr() as usize,
+            input_len: input.len(),
+            line_starts,
+            utf8_cont_prefix,
+        }
+    }
+
+    #[inline]
+    pub(super) fn line_col(&self, offset: usize) -> (usize, usize) {
+        let line = self.line_starts.partition_point(|&start| start <= offset);
+        let line_start = self.line_starts[line - 1];
+        let col = match &self.utf8_cont_prefix {
+            None => 1 + (offset - line_start),
+            Some(prefix) => {
+                1 + (offset - line_start) - (prefix[offset] - prefix[line_start]) as usize
+            }
+        };
+        (line, col)
+    }
+}
+
+thread_local! {
+    static ACTIVE_LINE_INDEX_STACK: RefCell<Vec<ActiveLineIndex>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) struct LineIndexGuard;
+
+impl Drop for LineIndexGuard {
+    fn drop(&mut self) {
+        ACTIVE_LINE_INDEX_STACK.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
+}
+
+pub(super) fn push_active_line_index(input: &str) -> LineIndexGuard {
+    let idx = ActiveLineIndex::new(input);
+    ACTIVE_LINE_INDEX_STACK.with(|stack| {
+        stack.borrow_mut().push(idx);
+    });
+    LineIndexGuard
+}
 
 macro_rules! create_register_name_same_fn {
     ($fn_name:ident, $reg:ident) => {
@@ -67,6 +143,33 @@ pub struct SourceRange {
 impl SourceRange {
     pub fn from_pair(pair: &Pair<Rule>) -> Self {
         let span = pair.as_span();
+        let start_off = span.start();
+        let end_off = span.end();
+        let span_ptr = span.as_str().as_ptr() as usize;
+        if let Some(range) = ACTIVE_LINE_INDEX_STACK.with(|stack| {
+            let borrow = stack.borrow();
+            let top = borrow.last()?;
+            if span_ptr == top.input_ptr.wrapping_add(start_off) && end_off <= top.input_len {
+                let (start_line, start_col) = top.line_col(start_off);
+                let (end_line, end_col) = top.line_col(end_off);
+                Some(Self {
+                    start: SourcePosition {
+                        line: start_line,
+                        column: start_col,
+                        offset: start_off,
+                    },
+                    end: SourcePosition {
+                        line: end_line,
+                        column: end_col,
+                        offset: end_off,
+                    },
+                })
+            } else {
+                None
+            }
+        }) {
+            return range;
+        }
         Self {
             start: SourcePosition::from_position(&span.start_pos()),
             end: SourcePosition::from_position(&span.end_pos()),
@@ -3343,5 +3446,64 @@ mod conversion_option_tests {
                 "non-rounding conversion option was accepted: {source}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod line_index_tests {
+    use super::*;
+    use crate::r5asm::asm_program::AsmProgram;
+
+    #[test]
+    fn active_line_index_matches_pest_position_line_col_exact() {
+        let samples = [
+            "",
+            "addi a0, a1, 42\nsub a2, a3, a4\n",
+            "addi a0, a1, 1\r\nsub a2, a3, 2\r\n\r\nret",
+            "solo_cr\rnext_part\n# utf8: αβγ 🚀 汉字\r\naddi t0, t1, 7\n",
+        ];
+        for sample in samples {
+            let idx = ActiveLineIndex::new(sample);
+            for offset in 0..=sample.len() {
+                if !sample.is_char_boundary(offset) {
+                    continue;
+                }
+                let pos = pest::Position::new(sample, offset).expect("valid char boundary");
+                assert_eq!(
+                    idx.line_col(offset),
+                    pos.line_col(),
+                    "mismatch at byte offset {offset} in sample {sample:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nested_line_index_guard_restores_outer_source_positions() {
+        let outer = ".text\naddi a0, a1, 1\n";
+        let inner = "\n\n.text\nsub t0, t1, t2\n";
+        let _outer_guard = push_active_line_index(outer);
+        {
+            let mut inner_cfg = CodeGenConfiguration::default();
+            let inner_prog = super::super::assembler::parse_asm(inner, &mut inner_cfg)
+                .expect("parse inner asm");
+            let inner_inc = inner_prog.get_txt_sections()[0]
+                .get_instructions()[0]
+                .get_inc()
+                .expect("inner instruction");
+            assert_eq!(inner_inc.get_name_location().unwrap().start.line, 4);
+        }
+        let outer_pairs = R5AsmParser::parse(Rule::asm_prog, outer).expect("parse outer");
+        let outer_pair = outer_pairs
+            .into_iter()
+            .find(|p| p.as_str().len() == outer.len())
+            .expect("outer root pair");
+        let mut outer_cfg = CodeGenConfiguration::default();
+        let outer_prog = AsmProgram::from_pair(&outer_pair, &mut outer_cfg).expect("outer prog");
+        let outer_inc = outer_prog.get_txt_sections()[0]
+            .get_instructions()[0]
+            .get_inc()
+            .expect("outer instruction");
+        assert_eq!(outer_inc.get_name_location().unwrap().start.line, 2);
     }
 }

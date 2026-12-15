@@ -54,6 +54,7 @@ pub fn parse_asm(input:&str, config:&mut CodeGenConfiguration) -> Result<AsmProg
     })?;
 
     if let Some(pair) = pairs.find(|n| n.as_str().len() == input.len()) {
+        let _line_index_guard = super::instruction::push_active_line_index(input);
         let prog_r = AsmProgram::from_pair(&pair, config);
         match prog_r {
             Ok(prog) => {

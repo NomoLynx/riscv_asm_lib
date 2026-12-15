@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use core_utils::debug::*;
 
@@ -9,12 +9,16 @@ use super::Label;
 #[derive(Debug, Clone)]
 pub struct LabelTable<'a> {
     entries: BTreeMap<LabelOffsetTableEntry, &'a SectionItem2>,
+    by_real_name: HashMap<String, Vec<&'a SectionItem2>>,
 }
 
 impl<'a> LabelTable<'a> {
     /// add item
     pub (crate) fn add(&mut self, entry: LabelOffsetTableEntry, item: &'a SectionItem2) {
-        self.entries.insert(entry, item);
+        let real_name = entry.get_label().get_real_name().to_string();
+        if self.entries.insert(entry, item).is_none() {
+            self.by_real_name.entry(real_name).or_default().push(item);
+        }
     }
 
     /// check if _start or main label exists, which is the entry point of the program
@@ -37,19 +41,14 @@ impl<'a> LabelTable<'a> {
     /// find the SectionItem2 by the label name, if there are multiple match, then panic
     pub (crate) fn get(&self, str_key:&str) -> Option<&'a SectionItem2> {
         let label = Label::from(str_key);
-        let found_items = self.entries
-            .iter()
-            .filter(|(entry, _)| entry.get_label() == &label)
-            .map(|(_, item)| *item)
-            .collect::<Vec<_>>();
-
-        if found_items.len() == 1 {
-            Some(found_items[0])
-        } else if found_items.is_empty() {
-            None
-        } else {
-            error_string(format!("Multiple entries found for label '{}'", str_key));
-            panic!("Multiple entries found for label '{}'", str_key);
+        match self.by_real_name.get(label.get_real_name()) {
+            Some(found_items) if found_items.len() == 1 => Some(found_items[0]),
+            None => None,
+            Some(found_items) if found_items.is_empty() => None,
+            Some(_) => {
+                error_string(format!("Multiple entries found for label '{}'", str_key));
+                panic!("Multiple entries found for label '{}'", str_key);
+            }
         }
     }
 
@@ -68,11 +67,11 @@ impl<'a> LabelTable<'a> {
 
 impl<'a> FromIterator<(&'a LabelOffsetTableEntry, &'a SectionItem2)> for LabelTable<'a> {
     fn from_iter<I: IntoIterator<Item = (&'a LabelOffsetTableEntry, &'a SectionItem2)>>(iter: I) -> Self {
-        let mut entries = BTreeMap::new();
+        let mut table = LabelTable::default();
         for (key, value) in iter {
-            entries.insert(key.clone(), value);
+            table.add(key.clone(), value);
         }
-        LabelTable { entries }
+        table
     }
 }
 
@@ -89,6 +88,7 @@ impl Default for LabelTable<'_> {
     fn default() -> Self {
         LabelTable {
             entries: BTreeMap::new(),
+            by_real_name: HashMap::new(),
         }
     }
 }
