@@ -19,6 +19,8 @@ pub struct CodeOption {
     zdinx_enabled: bool,
     zhinx_enabled: bool,
     zhinxmin_enabled: bool,
+    rve_enabled: bool,
+    rve_disabled: bool,
     operation: Option<OptionOperation>,
 }
 
@@ -30,6 +32,16 @@ impl CodeOption {
         let ext = Ext::from_name(&name).expect("grammar guarantees a valid name");
         if add {
             self.explicit.insert(ext);
+            if ext == Ext::E {
+                self.explicit.remove(Ext::I);
+                self.rve_enabled = true;
+                self.rve_disabled = false;
+            }
+            if ext == Ext::I {
+                self.explicit.remove(Ext::E);
+                self.rve_enabled = false;
+                self.rve_disabled = true;
+            }
             if ext == Ext::Zcmt {
                 self.zcmt_text_words = true;
             }
@@ -58,6 +70,10 @@ impl CodeOption {
             }
         } else {
             self.explicit.remove(ext);
+            if ext == Ext::E {
+                self.rve_enabled = false;
+                self.rve_disabled = true;
+            }
             if ext == Ext::Zcmt {
                 self.zcmt_text_words = false;
             }
@@ -113,6 +129,10 @@ impl CodeOption {
         self.zhinxmin_enabled
     }
 
+    pub fn has_rve(&self) -> bool {
+        self.rve_enabled
+    }
+
     pub fn recompute(&mut self, xlen: u8) {
         self.effective = closure(self.explicit, xlen);
         self.ever_enabled.union(&self.effective);
@@ -164,6 +184,8 @@ impl CodeOption {
             zdinx_enabled: false,
             zhinx_enabled: false,
             zhinxmin_enabled: false,
+            rve_enabled: false,
+            rve_disabled: false,
             operation: None,
         }
     }
@@ -198,6 +220,13 @@ impl Add for CodeOption {
         result.zdinx_enabled |= other.zdinx_enabled;
         result.zhinx_enabled |= other.zhinx_enabled;
         result.zhinxmin_enabled |= other.zhinxmin_enabled;
+        if other.rve_disabled {
+            result.rve_enabled = false;
+            result.rve_disabled = true;
+        } else if other.rve_enabled {
+            result.rve_enabled = true;
+            result.rve_disabled = false;
+        }
         result.operation = other.operation;
         result
     }
