@@ -1,0 +1,245 @@
+name: PR Branch Hygiene (Auto-Retarget & Cleanup)
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - closed
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: pr-branch-hygiene
+  cancel-in-progress: false
+
+jobs:
+  hygiene:
+    name: Enforce main base & clean up merged branches
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Auto-retarget stacked PRs, rescue non-main merges, and delete merged branches
+        env:
+          REPO_PAT: ${{ secrets.E2E_DISPATCH_TOKEN }}
+          FALLBACK_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          EVENT_ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          token = os.environ.get("REPO_PAT") or os.environ["FALLBACK_TOKEN"]
+          repo = os.environ["REPO"]
+          owner = os.environ["OWNER"]
+          action = os.environ["EVENT_ACTION"]
+          pr_num = int(os.environ["PR_NUMBER"])
+          pr_merged = os.environ.get("PR_MERGED", "false").lower() == "true"
+          base_ref = os.environ["BASE_REF"]
+          head_ref = os.environ["HEAD_REF"]
+
+          PROTECTED_BRANCHES = {
+              "main",
+              "master",
+              "taliu_dev",
+              "review/deferred-native-workflow-20261127",
+          }
+
+          def gh_api(method: str, path: str, params=None, payload=None):
+              url = f"https://api.github.com{path}"
+              if params:
+                  url += "?" + urllib.parse.urlencode(params)
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              headers = {
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {token}",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "nomolynx-pr-branch-hygiene",
+              }
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  raw = resp.read().decode("utf-8")
+                  return json.loads(raw) if raw.strip() else None
+
+          if action != "closed":
+              if base_ref == "main":
+                  print(f"PR #{pr_num} targets 'main' — OK.")
+                  sys.exit(0)
+
+              open_parents = gh_api(
+                  "GET",
+                  f"/repos/{repo}/pulls",
+                  {"state": "open", "head": f"{owner}:{base_ref}", "per_page": "100"},
+              )
+              if not open_parents:
+                  closed_parents = gh_api(
+                      "GET",
+                      f"/repos/{repo}/pulls",
+                      {"state": "closed", "head": f"{owner}:{base_ref}", "per_page": "100"},
+                  )
+                  if any(p.get("merged_at") for p in closed_parents):
+                      gh_api("PATCH", f"/repos/{repo}/pulls/{pr_num}", payload={"base": "main"})
+                      print(
+                          f"Auto-retargeted PR #{pr_num} from already-merged '{base_ref}' -> 'main'."
+                      )
+                      sys.exit(0)
+                  print(
+                      f"::warning::PR #{pr_num} targets non-main branch '{base_ref}' with no open parent PR."
+                  )
+              else:
+                  p_list = ", ".join(f"#{p['number']}" for p in open_parents)
+                  print(
+                      f"::warning::PR #{pr_num} is stacked onto '{base_ref}' (open parent {p_list}). "
+                      f"Merge {p_list} first; PR #{pr_num} will auto-retarget to 'main' on merge."
+                  )
+              sys.exit(0)
+
+          if not pr_merged:
+              print(f"PR #{pr_num} closed without merge — skipping branch cleanup.")
+              sys.exit(0)
+
+          # 1. Auto-retarget any open child PRs stacked onto head_ref
+          open_parents = []
+          if base_ref != "main":
+              open_parents = gh_api(
+                  "GET",
+                  f"/repos/{repo}/pulls",
+                  {"state": "open", "head": f"{owner}:{base_ref}", "per_page": "100"},
+              )
+          retarget_base = base_ref if (base_ref != "main" and open_parents) else "main"
+
+          open_children = gh_api(
+              "GET",
+              f"/repos/{repo}/pulls",
+              {"state": "open", "base": head_ref, "per_page": "100"},
+          )
+          for child in open_children:
+              c_num = child["number"]
+              gh_api("PATCH", f"/repos/{repo}/pulls/{c_num}", payload={"base": retarget_base})
+              print(f"Auto-retargeted child PR #{c_num}: '{head_ref}' -> '{retarget_base}'.")
+
+          # 2. Verify commit reachability via git cherry (and rescue click-race merges into closed branches)
+          tmp_dir = tempfile.mkdtemp(prefix="pr-hygiene-")
+          auth_b64 = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+          git_base = ["git", "-C", tmp_dir, "-c", f"http.extraheader=Authorization: Basic {auth_b64}"]
+          try:
+              subprocess.run(["git", "init", "-q", tmp_dir], check=True)
+              subprocess.run(["git", "-C", tmp_dir, "config", "user.name", "github-actions[bot]"], check=True)
+              subprocess.run(
+                  ["git", "-C", tmp_dir, "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"],
+                  check=True,
+              )
+              subprocess.run(
+                  ["git", "-C", tmp_dir, "remote", "add", "origin", f"https://github.com/{repo}.git"],
+                  check=True,
+              )
+              refs_to_fetch = ["main", base_ref, head_ref]
+              for rname in dict.fromkeys(refs_to_fetch):
+                  subprocess.run(
+                      git_base + ["fetch", "--no-tags", "origin", f"+refs/heads/{rname}:refs/remotes/origin/{rname}"],
+                      check=False,
+                  )
+
+              def unmerged_shas(branch_name: str):
+                  chk = subprocess.run(
+                      ["git", "-C", tmp_dir, "rev-parse", "--verify", f"refs/remotes/origin/{branch_name}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if chk.returncode != 0:
+                      return None
+                  out = subprocess.check_output(
+                      ["git", "-C", tmp_dir, "cherry", "refs/remotes/origin/main", f"refs/remotes/origin/{branch_name}"],
+                      text=True,
+                  ).splitlines()
+                  return [line.split()[1] for line in out if line.startswith("+ ")]
+
+              # Rescue if PR merged into a non-main branch that has no open parent PR
+              if base_ref != "main" and not open_parents:
+                  stranded = unmerged_shas(base_ref) or []
+                  if stranded:
+                      sync_branch = f"chore/auto-sync-pr-{pr_num}-to-main"
+                      existing_sync = gh_api(
+                          "GET",
+                          f"/repos/{repo}/pulls",
+                          {"state": "open", "head": f"{owner}:{sync_branch}", "per_page": "10"},
+                      )
+                      if not existing_sync:
+                          subprocess.run(
+                              ["git", "-C", tmp_dir, "checkout", "-B", sync_branch, "refs/remotes/origin/main"],
+                              check=True,
+                          )
+                          cp = subprocess.run(["git", "-C", tmp_dir, "cherry-pick"] + stranded)
+                          if cp.returncode == 0:
+                              subprocess.run(git_base + ["push", "-u", "origin", sync_branch], check=True)
+                              sha_bullets = "\n".join(f"- `{s[:10]}`" for s in stranded)
+                              created = gh_api(
+                                  "POST",
+                                  f"/repos/{repo}/pulls",
+                                  payload={
+                                      "title": f"chore(sync): land merged PR #{pr_num} onto main",
+                                      "head": sync_branch,
+                                      "base": "main",
+                                      "body": (
+                                          f"Automated rescue sync: PR #{pr_num} merged into already-closed branch "
+                                          f"`{base_ref}` instead of `main`.\n\nCherry-picked commit(s):\n{sha_bullets}\n"
+                                      ),
+                                  },
+                              )
+                              print(f"Opened rescue sync PR #{created['number']} -> main for stranded commits on '{base_ref}'.")
+                          else:
+                              subprocess.run(["git", "-C", tmp_dir, "cherry-pick", "--abort"], check=False)
+                              print(f"::warning::Could not auto-cherry-pick stranded commits from '{base_ref}'; branch preserved.")
+
+              # 3. Delete merged head_ref when safely in main and unused (emulating delete_branch_on_merge=true)
+              if base_ref == "main" and head_ref not in PROTECTED_BRANCHES:
+                  rem_children = gh_api(
+                      "GET",
+                      f"/repos/{repo}/pulls",
+                      {"state": "open", "base": head_ref, "per_page": "10"},
+                  )
+                  rem_same = gh_api(
+                      "GET",
+                      f"/repos/{repo}/pulls",
+                      {"state": "open", "head": f"{owner}:{head_ref}", "per_page": "10"},
+                  )
+                  head_unmerged = unmerged_shas(head_ref)
+                  if not rem_children and not rem_same and head_unmerged == []:
+                      quoted_ref = urllib.parse.quote(head_ref, safe="/")
+                      try:
+                          gh_api("DELETE", f"/repos/{repo}/git/refs/heads/{quoted_ref}")
+                          print(f"Deleted merged head branch '{head_ref}'.")
+                      except urllib.error.HTTPError as exc:
+                          if exc.code in (404, 422):
+                              print(f"Branch '{head_ref}' already deleted.")
+                          else:
+                              raise
+                  else:
+                      print(
+                          f"Preserving '{head_ref}' (open_children={len(rem_children)}, "
+                          f"open_head={len(rem_same)}, unmerged={head_unmerged})."
+                      )
+          finally:
+              shutil.rmtree(tmp_dir, ignore_errors=True)
+          PY
