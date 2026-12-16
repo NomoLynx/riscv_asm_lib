@@ -530,3 +530,135 @@ fn vector_rv32_rejects_eew64_indexed_memory_and_accepts_legal_rv32v_forms() {
     assert_eq!(&elf32[0..4], b"\x7fELF");
     assert_eq!(elf32[4], 1, "expected ELFCLASS32");
 }
+
+#[test]
+fn vector_ch30_pseudoinstructions_and_aliases_match_binutils_and_reject_invalid_forms() {
+    let single_word_anchors: &[(&str, u32)] = &[
+        // Whole-register & mask memory aliases
+        ("vl1r.v v8, (a0)", 0x0285_0407),
+        ("vl2r.v v8, (a0)", 0x2285_0407),
+        ("vl4r.v v8, (a0)", 0x6285_0407),
+        ("vl8r.v v8, (a0)", 0xE285_0407),
+        ("vle1.v v8, (a0)", 0x02B5_0407),
+        ("vse1.v v8, (a0)", 0x02B5_0427),
+        // Integer unary & width-conversion pseudos
+        ("vneg.v v8, v16", 0x0F00_4457),
+        ("vneg.v v8, v16, v0.t", 0x0D00_4457),
+        ("vnot.v v8, v16", 0x2F0F_B457),
+        ("vnot.v v8, v16, v0.t", 0x2D0F_B457),
+        ("vwcvt.x.x.v v8, v16", 0xC700_6457),
+        ("vwcvt.x.x.v v8, v16, v0.t", 0xC500_6457),
+        ("vwcvtu.x.x.v v8, v16", 0xC300_6457),
+        ("vwcvtu.x.x.v v8, v16, v0.t", 0xC100_6457),
+        ("vncvt.x.x.w v8, v16", 0xB300_4457),
+        ("vncvt.x.x.w v8, v16, v0.t", 0xB100_4457),
+        // Swapped .vv integer & FP comparisons
+        ("vmsgt.vv v8, v16, v20", 0x6F48_0457),
+        ("vmsgt.vv v0, v16, v20, v0.t", 0x6D48_0057),
+        ("vmsgtu.vv v8, v16, v20", 0x6B48_0457),
+        ("vmsge.vv v8, v16, v20", 0x7748_0457),
+        ("vmsgeu.vv v8, v16, v20, v0.t", 0x7148_0457),
+        ("vmfgt.vv v8, v16, v20", 0x6F48_1457),
+        ("vmfgt.vv v0, v16, v20, v0.t", 0x6D48_1057),
+        ("vmfge.vv v8, v16, v20", 0x6748_1457),
+        ("vmfge.vv v8, v16, v20, v0.t", 0x6548_1457),
+        // Decremented-immediate .vi comparisons ([-15, 16] incl. imm=0 unsigned idiom)
+        ("vmslt.vi v8, v16, 5", 0x7702_3457),
+        ("vmslt.vi v8, v16, -15", 0x7708_3457),
+        ("vmslt.vi v8, v16, 16", 0x7707_B457),
+        ("vmsltu.vi v8, v16, 0", 0x6708_0457),
+        ("vmsltu.vi v8, v16, 1", 0x7300_3457),
+        ("vmsltu.vi v8, v16, 16", 0x7307_B457),
+        ("vmsltu.vi v8, v16, -15", 0x7308_3457),
+        ("vmsge.vi v8, v16, 5", 0x7F02_3457),
+        ("vmsge.vi v8, v16, -15", 0x7F08_3457),
+        ("vmsge.vi v8, v16, 16", 0x7F07_B457),
+        ("vmsgeu.vi v8, v16, 0", 0x6308_0457),
+        ("vmsgeu.vi v8, v16, 1", 0x7B00_3457),
+        ("vmsgeu.vi v8, v16, 16", 0x7B07_B457),
+        ("vmsgeu.vi v8, v16, -15", 0x7B08_3457),
+        // FP sign, estimate & reduction pseudos/aliases
+        ("vfneg.v v8, v16", 0x2708_1457),
+        ("vfneg.v v8, v16, v0.t", 0x2508_1457),
+        ("vfabs.v v8, v16", 0x2B08_1457),
+        ("vfabs.v v8, v16, v0.t", 0x2908_1457),
+        ("vfrece7.v v8, v16", 0x4F02_9457),
+        ("vfrsqrte7.v v8, v16", 0x4F02_1457),
+        ("vfredsum.vs v8, v16, v20", 0x070A_1457),
+        ("vfwredsum.vs v8, v16, v20", 0xC70A_1457),
+        // Mask pseudos & aliases
+        ("vmmv.m v8, v16", 0x6708_2457),
+        ("vmcpy.m v8, v16", 0x6708_2457),
+        ("vmclr.m v8", 0x6E84_2457),
+        ("vmset.m v8", 0x7E84_2457),
+        ("vmnot.m v8, v16", 0x7708_2457),
+        ("vmandnot.mm v8, v16, v20", 0x630A_2457),
+        ("vmornot.mm v8, v16, v20", 0x730A_2457),
+        ("vpopc.m a2, v16", 0x4308_2657),
+        ("vpopc.m a2, v16, v0.t", 0x4108_2657),
+    ];
+
+    for (src, expected) in single_word_anchors {
+        let actual = encode_one(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert_eq!(actual, *expected, "encoding mismatch on '{src}': got 0x{actual:08x}, expected 0x{expected:08x}");
+    }
+
+    // Multi-word vmsge{u}.vx expansions + label offset accuracy across 2-word and 4-word sequences
+    let words = assemble_text_words(
+        "vmsge.vx v8, v16, a1\n\
+         vmsgeu.vx v8, v16, a1, v0.t\n\
+         vmsge.vx v0, v16, a1, v0.t, v4\n\
+         vmsgeu.vx v8, v16, a1, v0.t, v4\n\
+         beq a0, a0, target_after\n\
+         or a0, x0, x0\n\
+         target_after:\n\
+         addi a0, x0, 42",
+    );
+    assert_eq!(
+        words,
+        vec![
+            // vmsge.vx v8, v16, a1
+            0x6F05_C457, 0x7684_2457,
+            // vmsgeu.vx v8, v16, a1, v0.t
+            0x6905_C457, 0x6E80_2457,
+            // vmsge.vx v0, v16, a1, v0.t, v4
+            0x6F05_C257, 0x6202_2057,
+            // vmsgeu.vx v8, v16, a1, v0.t, v4 (4 words)
+            0x6B05_C257, 0x6202_2257, 0x6280_2457, 0x6A44_2457,
+            // beq a0, a0, +8 -> 0x00a50463, nop, addi a0, x0, 42
+            0x00A5_0463, 0x0000_6533, 0x02A0_0513,
+        ]
+    );
+
+    // Rejections for out-of-range immediates, unaligned whole-reg loads, overlap violations, and illegal vmsge.vx operands
+    for bad in [
+        "vl2r.v v3, (a0)",
+        "vl4r.v v6, (a0)",
+        "vl8r.v v12, (a0)",
+        "vle1.v v8, (a0), v0.t",
+        "vneg.v v0, v16, v0.t",
+        "vwcvt.x.x.v v8, v8",
+        "vwcvtu.x.x.v v0, v16, v0.t",
+        "vmslt.vi v8, v16, -16",
+        "vmslt.vi v8, v16, 17",
+        "vmsge.vi v8, v16, -16",
+        "vmsgeu.vi v8, v16, 17",
+        "vmclr.m v8, v0.t",
+        "vmmv.m v8, v16, v0.t",
+        "vmsge.vx v0, v16, a1, v0.t",
+        "vmsge.vx v0, v16, a1, v0.t, v0",
+        "vmsge.vx v8, v16, a1, v0.t, v0",
+        "vmsge.vx v8, v16, a1, v0.t, v8",
+        "vmsge.vx v8, v16, v20",
+    ] {
+        let mut cfg = CodeGenConfiguration::default();
+        let res = Instruction::from_string(bad, &mut cfg).and_then(|ins| {
+            let regs = Register::new();
+            for i in &ins {
+                emit_vector_instruction(i, &regs, 0)?;
+            }
+            Ok(())
+        });
+        assert!(res.is_err(), "expected error on invalid vector pseudo '{bad}'");
+    }
+}
