@@ -30,6 +30,7 @@ pub fn parse_vload_kind(inc_name: &str) -> Option<VLoadKind> {
         || lower.starts_with("vl4r")
         || lower.starts_with("vl8r")
         || lower == "vlm.v"
+        || lower == "vle1.v"
     {
         Some(VLoadKind::UnitStride)
     } else {
@@ -50,6 +51,7 @@ pub fn parse_vstore_kind(inc_name: &str) -> Option<VStoreKind> {
         || lower.starts_with("vs4r")
         || lower.starts_with("vs8r")
         || lower == "vsm.v"
+        || lower == "vse1.v"
     {
         Some(VStoreKind::UnitStride)
     } else {

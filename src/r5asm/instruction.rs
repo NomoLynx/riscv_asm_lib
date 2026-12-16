@@ -811,6 +811,127 @@ impl Instruction {
         }
     }
 
+    fn expand_vmsge_vx(
+        lower_name: &str,
+        rules: &[(Rule, Pair<Rule>)],
+    ) -> Result<Vec<Self>, AsmError> {
+        let regs = Register::new();
+        let invalid = |msg: String| AsmError::GeneralError((file!(), line!()).into(), msg);
+        let check_vreg = |raw: &str| -> Result<u32, AsmError> {
+            if !Register::is_vector_register_name(raw) {
+                return Err(invalid(format!(
+                    "expected vector register in '{lower_name}', got '{raw}'"
+                )));
+            }
+            let val = regs.get_register_value(Some(&raw.to_string()))?;
+            u32::try_from(val).ok().filter(|v| *v < 32).ok_or_else(|| {
+                invalid(format!("invalid vector register '{raw}' in '{lower_name}'"))
+            })
+        };
+        let check_xreg = |raw: &str| -> Result<(), AsmError> {
+            if Register::is_vector_register_name(raw) || Register::is_float_register_name(raw) {
+                return Err(invalid(format!(
+                    "expected integer register in '{lower_name}', got '{raw}'"
+                )));
+            }
+            let val = regs.get_register_value(Some(&raw.to_string()))?;
+            if !(0..32).contains(&val) {
+                return Err(invalid(format!(
+                    "invalid integer register '{raw}' in '{lower_name}'"
+                )));
+            }
+            Ok(())
+        };
+        let make_rvv = |name: &str, r0: &str, r1: &str, r2: &str, opt: Option<&str>| -> Self {
+            let mut ins = Self::new(
+                name.to_string(),
+                InstructionTypes::UnKnown,
+                BasicInstructionExtensions::RvVInstructions,
+            );
+            ins.r0_name = Some(r0.to_string());
+            ins.r1_name = Some(r1.to_string());
+            ins.r2_name = Some(r2.to_string());
+            ins.option = opt.map(str::to_string);
+            ins
+        };
+        let lt_op = if lower_name == "vmsgeu.vx" {
+            "vmsltu.vx"
+        } else {
+            "vmslt.vx"
+        };
+
+        match rules {
+            [_, (Rule::registers, vd_p), (Rule::registers, va_p), (Rule::registers, rx_p)] => {
+                let (vd, va, rx) = (vd_p.as_str(), va_p.as_str(), rx_p.as_str());
+                let _ = check_vreg(vd)?;
+                let _ = check_vreg(va)?;
+                check_xreg(rx)?;
+                Ok(vec![
+                    make_rvv(lt_op, vd, va, rx, None),
+                    make_rvv("vmnand.mm", vd, vd, vd, None),
+                ])
+            }
+            [_, (Rule::registers, vd_p), (Rule::registers, va_p), (Rule::registers, rx_p), (Rule::option, opt_p)] => {
+                if !opt_p.as_str().eq_ignore_ascii_case("v0.t") {
+                    return Err(invalid(format!(
+                        "unsupported vector option '{}' on '{lower_name}'",
+                        opt_p.as_str()
+                    )));
+                }
+                let (vd, va, rx) = (vd_p.as_str(), va_p.as_str(), rx_p.as_str());
+                let vd_num = check_vreg(vd)?;
+                let _ = check_vreg(va)?;
+                check_xreg(rx)?;
+                if vd_num == 0 {
+                    return Err(invalid(format!(
+                        "'{lower_name}' with destination v0 and v0.t mask requires a temporary vector register vt"
+                    )));
+                }
+                Ok(vec![
+                    make_rvv(lt_op, vd, va, rx, Some("v0.t")),
+                    make_rvv("vmxor.mm", vd, vd, "v0", None),
+                ])
+            }
+            [_, (Rule::registers, vd_p), (Rule::registers, va_p), (Rule::registers, rx_p), (Rule::option, opt_p), (Rule::registers, vt_p)] => {
+                if !opt_p.as_str().eq_ignore_ascii_case("v0.t") {
+                    return Err(invalid(format!(
+                        "unsupported vector option '{}' on '{lower_name}'",
+                        opt_p.as_str()
+                    )));
+                }
+                let (vd, va, rx, vt) = (vd_p.as_str(), va_p.as_str(), rx_p.as_str(), vt_p.as_str());
+                let vd_num = check_vreg(vd)?;
+                let _ = check_vreg(va)?;
+                check_xreg(rx)?;
+                let vt_num = check_vreg(vt)?;
+                if vt_num == 0 {
+                    return Err(invalid(format!(
+                        "'{lower_name}' temporary vector register vt cannot be v0"
+                    )));
+                }
+                if vt_num == vd_num {
+                    return Err(invalid(format!(
+                        "'{lower_name}' temporary vector register vt cannot overlap destination vd"
+                    )));
+                }
+                if vd_num == 0 {
+                    Ok(vec![
+                        make_rvv(lt_op, vt, va, rx, None),
+                        make_rvv("vmandn.mm", "v0", "v0", vt, None),
+                    ])
+                } else {
+                    Ok(vec![
+                        make_rvv(lt_op, vt, va, rx, None),
+                        make_rvv("vmandn.mm", vt, "v0", vt, None),
+                        make_rvv("vmandn.mm", vd, vd, "v0", None),
+                        make_rvv("vmor.mm", vd, vt, vd, None),
+                    ])
+                }
+            }
+            _ => Err(invalid(format!("invalid operands for '{lower_name}'"))),
+        }
+    }
+
     pub (crate) fn from_pair(pair:&Pair<Rule>, config:&mut CodeGenConfiguration) -> Result<Vec<Self>, AsmError> {
         let inner = pair.to_owned().into_inner()
                     .nth(0)
@@ -946,6 +1067,15 @@ impl Instruction {
                     return Ok(vec![instruction]);
                 }
                 let rules = extension_inc.into_inner().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
+                if extention_type == BasicInstructionExtensions::RvVInstructions
+                    && matches!(lower_name.as_str(), "vmsge.vx" | "vmsgeu.vx")
+                {
+                    let mut expanded = Self::expand_vmsge_vx(&lower_name, &rules)?;
+                    for item in &mut expanded {
+                        item.source_ranges.name = inc_name_location;
+                    }
+                    return Ok(expanded);
+                }
                 if extention_type == BasicInstructionExtensions::RvPrivilegedInstructions {
                     match rules.as_slice() {
                         [_, (Rule::registers, p), (Rule::csr, p1), (Rule::var_name, p2)] |

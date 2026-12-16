@@ -131,11 +131,11 @@ fn try_emit_memory(inc: &Instruction, regs: &Register, name: &str, offset: usize
         return Ok(None);
     };
 
-    if stem == "vlm" || stem == "vsm" {
+    if matches!(stem, "vlm" | "vle1" | "vsm" | "vse1") {
         let vm = parse_vm_bit(inc, name, false)?;
         let vd = parse_vreg(inc, regs, 0, false)?;
         let rs1 = parse_xreg(inc, regs, 1)?;
-        let opcode = if stem == "vlm" { 0x07 } else { 0x27 };
+        let opcode = if matches!(stem, "vlm" | "vle1") { 0x07 } else { 0x27 };
         let word = (vm << 25) | (11 << 20) | (rs1 << 15) | (vd << 7) | opcode;
         return Ok(Some(vec![MachineCode::new(word, offset)]));
     }
@@ -153,6 +153,16 @@ fn try_emit_memory(inc: &Instruction, regs: &Register, name: &str, offset: usize
             }
             let rs1 = parse_xreg(inc, regs, 1)?;
             let word = ((count - 1) << 29) | (vm << 25) | (8 << 20) | (rs1 << 15) | (width << 12) | (vd << 7) | 0x07;
+            return Ok(Some(vec![MachineCode::new(word, offset)]));
+        }
+        if stem == format!("vl{count}r") {
+            let vm = parse_vm_bit(inc, name, false)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vd % count != 0 {
+                return Err(invalid(format!("'{name}' requires v-register aligned to {count}, got v{vd}")));
+            }
+            let rs1 = parse_xreg(inc, regs, 1)?;
+            let word = ((count - 1) << 29) | (vm << 25) | (8 << 20) | (rs1 << 15) | (vd << 7) | 0x07;
             return Ok(Some(vec![MachineCode::new(word, offset)]));
         }
         if stem == format!("vs{count}r") {
@@ -446,7 +456,7 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             let rs1 = parse_freg(inc, regs, 1)?;
             return Ok(vec![MachineCode::new(encode_arith(0x10, vm, 0, rs1, 5, vd), offset)]);
         }
-        "vfsqrt.v" | "vfrsqrt7.v" | "vfrec7.v" | "vfclass.v" => {
+        "vfsqrt.v" | "vfrsqrt7.v" | "vfrsqrte7.v" | "vfrec7.v" | "vfrece7.v" | "vfclass.v" => {
             let vm = parse_vm_bit(inc, &name, true)?;
             let vd = parse_vreg(inc, regs, 0, false)?;
             if vm == 0 && vd == 0 {
@@ -455,12 +465,62 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             let vs2 = parse_vreg(inc, regs, 1, false)?;
             let sel = match name.as_str() {
                 "vfsqrt.v" => 0,
-                "vfrsqrt7.v" => 4,
-                "vfrec7.v" => 5,
+                "vfrsqrt7.v" | "vfrsqrte7.v" => 4,
+                "vfrec7.v" | "vfrece7.v" => 5,
                 "vfclass.v" => 16,
                 _ => unreachable!(),
             };
             return Ok(vec![MachineCode::new(encode_arith(0x13, vm, vs2, sel, 1, vd), offset)]);
+        }
+        "vneg.v" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid("masked 'vneg.v' cannot write v0"));
+            }
+            let vs = parse_vreg(inc, regs, 1, false)?;
+            return Ok(vec![MachineCode::new(encode_arith(0x03, vm, vs, 0, 4, vd), offset)]);
+        }
+        "vnot.v" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid("masked 'vnot.v' cannot write v0"));
+            }
+            let vs = parse_vreg(inc, regs, 1, false)?;
+            return Ok(vec![MachineCode::new(encode_arith(0x0B, vm, vs, 0x1F, 3, vd), offset)]);
+        }
+        "vwcvt.x.x.v" | "vwcvtu.x.x.v" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid(format!("masked '{name}' cannot write v0")));
+            }
+            let vs = parse_vreg(inc, regs, 1, false)?;
+            if vd == vs {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs")));
+            }
+            let funct6 = if name == "vwcvt.x.x.v" { 0x31 } else { 0x30 };
+            return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs, 0, 6, vd), offset)]);
+        }
+        "vncvt.x.x.w" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid("masked 'vncvt.x.x.w' cannot write v0"));
+            }
+            let vs = parse_vreg(inc, regs, 1, false)?;
+            return Ok(vec![MachineCode::new(encode_arith(0x2C, vm, vs, 0, 4, vd), offset)]);
+        }
+        "vfneg.v" | "vfabs.v" => {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            if vm == 0 && vd == 0 {
+                return Err(invalid(format!("masked '{name}' cannot write v0")));
+            }
+            let vs = parse_vreg(inc, regs, 1, false)?;
+            let funct6 = if name == "vfneg.v" { 0x09 } else { 0x0A };
+            return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs, vs, 1, vd), offset)]);
         }
         "vfcvt.xu.f.v" | "vfcvt.x.f.v" | "vfcvt.f.xu.v" | "vfcvt.f.x.v" | "vfcvt.rtz.xu.f.v" | "vfcvt.rtz.x.f.v"
         | "vfwcvt.xu.f.v" | "vfwcvt.x.f.v" | "vfwcvt.f.xu.v" | "vfwcvt.f.x.v" | "vfwcvt.f.f.v" | "vfwcvt.rtz.xu.f.v" | "vfwcvt.rtz.x.f.v"
@@ -510,11 +570,11 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             }
             return Ok(vec![MachineCode::new(encode_arith(0x27, vm, vs2, count - 1, 3, vd), offset)]);
         }
-        "vcpop.m" | "vfirst.m" => {
+        "vcpop.m" | "vpopc.m" | "vfirst.m" => {
             let vm = parse_vm_bit(inc, &name, true)?;
             let rd = parse_xreg(inc, regs, 0)?;
             let vs2 = parse_vreg(inc, regs, 1, false)?;
-            let selector = if name == "vcpop.m" { 16 } else { 17 };
+            let selector = if matches!(name.as_str(), "vcpop.m" | "vpopc.m") { 16 } else { 17 };
             return Ok(vec![MachineCode::new(encode_arith(0x10, vm, vs2, selector, 2, rd), offset)]);
         }
         "vmsbf.m" | "vmsof.m" | "vmsif.m" | "viota.m" => {
@@ -540,6 +600,18 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
                 return Err(invalid("masked 'vid.v' cannot write v0"));
             }
             return Ok(vec![MachineCode::new(encode_arith(0x14, vm, 0, 17, 2, vd), offset)]);
+        }
+        "vmclr.m" | "vmset.m" => {
+            let vm = parse_vm_bit(inc, &name, false)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let funct6 = if name == "vmclr.m" { 0x1B } else { 0x1F };
+            return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vd, vd, 2, vd), offset)]);
+        }
+        "vmmv.m" | "vmcpy.m" => {
+            let vm = parse_vm_bit(inc, &name, false)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let vs = parse_vreg(inc, regs, 1, false)?;
+            return Ok(vec![MachineCode::new(encode_arith(0x19, vm, vs, vs, 2, vd), offset)]);
         }
         "vmnot.m" | "vnot.m" => {
             let vm = parse_vm_bit(inc, &name, false)?;
@@ -775,11 +847,11 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             "vredmax" => (0x07, 2),
             "vwredsumu" => (0x30, 0),
             "vwredsum" => (0x31, 0),
-            "vfredusum" => (0x01, 1),
+            "vfredusum" | "vfredsum" => (0x01, 1),
             "vfredosum" => (0x03, 1),
             "vfredmin" => (0x05, 1),
             "vfredmax" => (0x07, 1),
-            "vfwredusum" => (0x31, 1),
+            "vfwredusum" | "vfwredsum" => (0x31, 1),
             "vfwredosum" => (0x33, 1),
             _ => return Err(invalid(format!("unsupported vector reduction '{name}'"))),
         };
@@ -871,14 +943,14 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
         return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, uimm5, 3, vd), offset)]);
     }
 
-    // Mask-register logic: vm*.mm vd, vs2, vs1 (plus legacy vand.mm/vor.mm/vxor.mm)
+    // Mask-register logic: vm*.mm vd, vs2, vs1 (plus legacy vmandnot.mm/vmornot.mm/vand.mm/vor.mm/vxor.mm)
     if name.ends_with(".mm") {
         let funct6 = match base {
-            "vmandn" => 0x18,
+            "vmandn" | "vmandnot" => 0x18,
             "vmand" | "vand" => 0x19,
             "vmor" | "vor" => 0x1A,
             "vmxor" | "vxor" => 0x1B,
-            "vmorn" => 0x1C,
+            "vmorn" | "vmornot" => 0x1C,
             "vmnand" => 0x1D,
             "vmnor" => 0x1E,
             "vmxnor" => 0x1F,
@@ -893,6 +965,27 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
 
     // .vv / .vx / .vi arithmetic
     if let Some(op) = name.strip_suffix(".vv") {
+        if matches!(op, "vmsgt" | "vmsgtu" | "vmsge" | "vmsgeu") {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let va = parse_vreg(inc, regs, 1, false)?;
+            let vb = parse_vreg(inc, regs, 2, false)?;
+            let funct6 = match op {
+                "vmsgtu" => 0x1A,
+                "vmsgt" => 0x1B,
+                "vmsgeu" => 0x1C,
+                _ => 0x1D,
+            };
+            return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vb, va, 0, vd), offset)]);
+        }
+        if matches!(op, "vmfgt" | "vmfge") {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let va = parse_vreg(inc, regs, 1, false)?;
+            let vb = parse_vreg(inc, regs, 2, false)?;
+            let funct6 = if op == "vmfgt" { 0x1B } else { 0x19 };
+            return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vb, va, 1, vd), offset)]);
+        }
         if let Some((funct6, allow_mask, is_mask_dest)) = opiv_funct6(op) {
             let vm = parse_vm_bit(inc, &name, allow_mask)?;
             let vd = parse_vreg(inc, regs, 0, false)?;
@@ -995,6 +1088,24 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
     }
 
     if let Some(op) = name.strip_suffix(".vi") {
+        if matches!(op, "vmslt" | "vmsltu" | "vmsge" | "vmsgeu") {
+            let vm = parse_vm_bit(inc, &name, true)?;
+            let vd = parse_vreg(inc, regs, 0, false)?;
+            let vs2 = parse_vreg(inc, regs, 1, false)?;
+            let imm = parse_raw_imm_range(inc, &name, -15, 16)?;
+            if imm == 0 && matches!(op, "vmsltu" | "vmsgeu") {
+                let funct6 = if op == "vmsltu" { 0x19 } else { 0x18 };
+                return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs2, 0, vd), offset)]);
+            }
+            let funct6 = match op {
+                "vmsltu" => 0x1C,
+                "vmslt" => 0x1D,
+                "vmsgeu" => 0x1E,
+                _ => 0x1F,
+            };
+            let simm5 = ((imm - 1) as u32) & 0x1f;
+            return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, simm5, 3, vd), offset)]);
+        }
         if op == "vror" {
             let vm = parse_vm_bit(inc, &name, true)?;
             let vd = parse_vreg(inc, regs, 0, false)?;
