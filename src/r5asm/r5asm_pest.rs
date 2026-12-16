@@ -157,8 +157,10 @@ impl SectionItem2 {
 
     /// get external symbol in the instruction
     pub fn get_external_symbol(&self) -> Option<&String> {
-        self.item.get_inc()
-            .and_then(|x| Some(x.get_external_label()))
+        self.item
+            .get_inc()
+            .map(|x| x.get_external_label())
+            .filter(|s| !s.is_empty())
     }
 
     /// get global label which is directive
@@ -454,12 +456,12 @@ impl SectionItem {
     }
 
     /// get label or tag
-    /// label is the label, tag is the %pcrel_hi or %pcrel_lo
+    /// label is the label, tag is %pcrel_lo (resolved against its preceding %pcrel_hi PC)
     pub fn get_label_or_tag(&self) -> Option<&String> {
         match self {
             Self::Lable(_n) => self.get_label(),
             Self::Directive(_n) => None,
-            Self::Instruction(n) if n.is_pcrel_hi() || n.is_pcrel_lo() => {
+            Self::Instruction(n) if n.is_pcrel_lo() => {
                 n.get_rel_fun()
             }
             _ => None,

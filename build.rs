@@ -110,10 +110,14 @@ fn validate_opcode_defined() {
     let opcode_names = opcode_meta.get_column_data(0);
 
     let mut missing_names = Vec::new();
+    let normalized_ops = ops
+        .iter()
+        .map(|x| x.trim().to_lowercase().replace('.', ""))
+        .collect::<std::collections::HashSet<_>>();
     for opcode in opcode_names {
-        let opcode = opcode.trim().to_lowercase();
-        if !ops.iter().any(|x| x.trim().to_lowercase() == opcode.to_lowercase()) {
-            missing_names.push(opcode.clone());
+        let opcode_norm = opcode.trim().to_lowercase().replace('.', "");
+        if !normalized_ops.contains(&opcode_norm) {
+            missing_names.push(opcode.trim().to_lowercase());
         }
     }
 
@@ -122,7 +126,7 @@ fn validate_opcode_defined() {
         print_time(& format!("{} opcode missing: {missings}", missing_names.len()));
     }
     else {
-        print_time("All opcode defined in instruction_register.csv are defined in opcode.csv");
+        print_time("All opcode defined in opcode.csv are defined in instruction_register.csv");
     }
 
     print_time("Done validate_opcode_defined!!");
@@ -138,14 +142,17 @@ fn main() {
         println!("cargo:rerun-if-changed={}", asm_dir.display());
     }
 
+    println!("cargo:rerun-if-changed=src/r5asm/meta/instruction_register.csv");
+    println!("cargo:rerun-if-changed=src/r5asm/opcode/opcode.csv");
+
     let macro_instruction_md = Path::new("src/r5asm/macro_instruction/macro_instruction.md");
     println!("cargo:rerun-if-changed={}", macro_instruction_md.display());
 
     let r5asm_pest = Path::new("src/r5asm/r5asm.pest");
     println!("cargo:rerun-if-changed={}", r5asm_pest.display());
 
-    let vector_inc_md = Path::new("src/r5asm/vector_incs/vector_inc.md");
-    println!("cargo:rerun-if-changed={}", vector_inc_md.display());
+    let vector_inc_mmd = Path::new("src/r5asm/vector_incs/vector_inc.mmd");
+    println!("cargo:rerun-if-changed={}", vector_inc_mmd.display());
 
     let markdown = fs::read_to_string(macro_instruction_md)
         .expect("failed to read macro_instruction.md");

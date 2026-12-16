@@ -813,8 +813,8 @@ vsetvli t0, a0, e32, m1, ta, ma\n\
 vadd.vv v2, v0, v1, v0.t\n\
 vlse32.v v3, x4, x5\n\
 vsse32.v v3, x4, x5\n\
-vluxei32.v v6, x7, x8\n\
-vsuxei32.v v6, x7, x8\n";
+vluxei32.v v6, x7, v8\n\
+vsuxei32.v v6, x7, v8\n";
 
         let params = build_snippet_parameters::BuildSnippetParameters::default();
         let bytes = assembler::build_asm_snippet(input, &params).expect("rvv masked/indexed/strided snippet should build");
@@ -853,8 +853,8 @@ vor.mm v1, v2, v3\n\
 vnot.m v4, v5\n\
 vredmin.vs v6, v7, v8\n\
 vredmax.vs v9, v10, v11\n\
-vloxei32.v v12, x13, x14\n\
-vsoxei32.v v12, x13, x14\n";
+vloxei32.v v12, x13, v14\n\
+vsoxei32.v v12, x13, v14\n";
 
         let params = build_snippet_parameters::BuildSnippetParameters::default();
         let bytes = assembler::build_asm_snippet(input, &params).expect("alternate rvv mask/reduction/indexed operations should build");

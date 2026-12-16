@@ -41,6 +41,21 @@ fn parse_fpr(name: Option<&String>, mnemonic: &str) -> Result<u32, AsmError> {
         .ok_or_else(|| invalid(format!("invalid floating-point register '{raw}' in '{mnemonic}'")))
 }
 
+fn parse_fpr_or_zfinx(name: Option<&String>, mnemonic: &str, mode: FpRegMode) -> Result<u32, AsmError> {
+    match mode {
+        FpRegMode::FprOnly => parse_fpr(name, mnemonic),
+        FpRegMode::GprOnly => parse_gpr(name, mnemonic),
+        FpRegMode::Either => parse_fpr(name, mnemonic).or_else(|_| parse_gpr(name, mnemonic)),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FpRegMode {
+    FprOnly,
+    GprOnly,
+    Either,
+}
+
 fn fmt_code(suffix: &str) -> Option<u32> {
     match suffix {
         "s" => Some(0),
@@ -240,11 +255,11 @@ pub(super) fn parse(pair: &Pair<Rule>, target_bytes: u8) -> Result<Instruction, 
         instruction.set_r2(r2);
     }
 
-    encode(&instruction)?;
+    encode_with_mode(&instruction, FpRegMode::Either)?;
     Ok(instruction)
 }
 
-pub(super) fn encode(instruction: &Instruction) -> Result<u32, AsmError> {
+fn encode_with_mode(instruction: &Instruction, fp_mode: FpRegMode) -> Result<u32, AsmError> {
     let target_bytes = instruction
         .zc_target_bytes
         .filter(|w| matches!(w, 4 | 8))
@@ -253,7 +268,7 @@ pub(super) fn encode(instruction: &Instruction) -> Result<u32, AsmError> {
 
     if let Some(sfx) = name.strip_prefix("fli.") {
         let fmt = fmt_code(sfx).ok_or_else(|| invalid(format!("unsupported format in '{name}'")))?;
-        let fd = parse_fpr(instruction.r0_name.as_ref(), &name)?;
+        let fd = parse_fpr_or_zfinx(instruction.r0_name.as_ref(), &name, fp_mode)?;
         let token = instruction
             .option
             .as_deref()
@@ -265,39 +280,39 @@ pub(super) fn encode(instruction: &Instruction) -> Result<u32, AsmError> {
 
     if let Some(sfx) = name.strip_prefix("fminm.") {
         let fmt = fmt_code(sfx).ok_or_else(|| invalid(format!("unsupported format in '{name}'")))?;
-        let fd = parse_fpr(instruction.r0_name.as_ref(), &name)?;
-        let fs1 = parse_fpr(instruction.r1_name.as_ref(), &name)?;
-        let fs2 = parse_fpr(instruction.r2_name.as_ref(), &name)?;
+        let fd = parse_fpr_or_zfinx(instruction.r0_name.as_ref(), &name, fp_mode)?;
+        let fs1 = parse_fpr_or_zfinx(instruction.r1_name.as_ref(), &name, fp_mode)?;
+        let fs2 = parse_fpr_or_zfinx(instruction.r2_name.as_ref(), &name, fp_mode)?;
         return Ok(((0x14 | fmt) << 25) | (fs2 << 20) | (fs1 << 15) | (2 << 12) | (fd << 7) | 0x53);
     }
 
     if let Some(sfx) = name.strip_prefix("fmaxm.") {
         let fmt = fmt_code(sfx).ok_or_else(|| invalid(format!("unsupported format in '{name}'")))?;
-        let fd = parse_fpr(instruction.r0_name.as_ref(), &name)?;
-        let fs1 = parse_fpr(instruction.r1_name.as_ref(), &name)?;
-        let fs2 = parse_fpr(instruction.r2_name.as_ref(), &name)?;
+        let fd = parse_fpr_or_zfinx(instruction.r0_name.as_ref(), &name, fp_mode)?;
+        let fs1 = parse_fpr_or_zfinx(instruction.r1_name.as_ref(), &name, fp_mode)?;
+        let fs2 = parse_fpr_or_zfinx(instruction.r2_name.as_ref(), &name, fp_mode)?;
         return Ok(((0x14 | fmt) << 25) | (fs2 << 20) | (fs1 << 15) | (3 << 12) | (fd << 7) | 0x53);
     }
 
     if let Some(sfx) = name.strip_prefix("froundnx.") {
         let fmt = fmt_code(sfx).ok_or_else(|| invalid(format!("unsupported format in '{name}'")))?;
-        let fd = parse_fpr(instruction.r0_name.as_ref(), &name)?;
-        let fs1 = parse_fpr(instruction.r1_name.as_ref(), &name)?;
+        let fd = parse_fpr_or_zfinx(instruction.r0_name.as_ref(), &name, fp_mode)?;
+        let fs1 = parse_fpr_or_zfinx(instruction.r1_name.as_ref(), &name, fp_mode)?;
         let rm = rm_code(instruction.option.as_deref(), &name)?;
         return Ok(((0x20 | fmt) << 25) | (5 << 20) | (fs1 << 15) | (rm << 12) | (fd << 7) | 0x53);
     }
 
     if let Some(sfx) = name.strip_prefix("fround.") {
         let fmt = fmt_code(sfx).ok_or_else(|| invalid(format!("unsupported format in '{name}'")))?;
-        let fd = parse_fpr(instruction.r0_name.as_ref(), &name)?;
-        let fs1 = parse_fpr(instruction.r1_name.as_ref(), &name)?;
+        let fd = parse_fpr_or_zfinx(instruction.r0_name.as_ref(), &name, fp_mode)?;
+        let fs1 = parse_fpr_or_zfinx(instruction.r1_name.as_ref(), &name, fp_mode)?;
         let rm = rm_code(instruction.option.as_deref(), &name)?;
         return Ok(((0x20 | fmt) << 25) | (4 << 20) | (fs1 << 15) | (rm << 12) | (fd << 7) | 0x53);
     }
 
     if name == "fcvtmod.w.d" {
         let rd = parse_gpr(instruction.r0_name.as_ref(), &name)?;
-        let fs1 = parse_fpr(instruction.r1_name.as_ref(), &name)?;
+        let fs1 = parse_fpr_or_zfinx(instruction.r1_name.as_ref(), &name, fp_mode)?;
         match instruction.option.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
             Some("rtz") => {}
             _ => return Err(invalid("'fcvtmod.w.d' requires explicit rounding mode 'rtz'")),
@@ -331,23 +346,37 @@ pub(super) fn encode(instruction: &Instruction) -> Result<u32, AsmError> {
     if let Some(sfx) = name.strip_prefix("fleq.") {
         let fmt = fmt_code(sfx).ok_or_else(|| invalid(format!("unsupported format in '{name}'")))?;
         let rd = parse_gpr(instruction.r0_name.as_ref(), &name)?;
-        let fs1 = parse_fpr(instruction.r1_name.as_ref(), &name)?;
-        let fs2 = parse_fpr(instruction.r2_name.as_ref(), &name)?;
+        let fs1 = parse_fpr_or_zfinx(instruction.r1_name.as_ref(), &name, fp_mode)?;
+        let fs2 = parse_fpr_or_zfinx(instruction.r2_name.as_ref(), &name, fp_mode)?;
         return Ok(((0x50 | fmt) << 25) | (fs2 << 20) | (fs1 << 15) | (4 << 12) | (rd << 7) | 0x53);
     }
 
     if let Some(sfx) = name.strip_prefix("fltq.") {
         let fmt = fmt_code(sfx).ok_or_else(|| invalid(format!("unsupported format in '{name}'")))?;
         let rd = parse_gpr(instruction.r0_name.as_ref(), &name)?;
-        let fs1 = parse_fpr(instruction.r1_name.as_ref(), &name)?;
-        let fs2 = parse_fpr(instruction.r2_name.as_ref(), &name)?;
+        let fs1 = parse_fpr_or_zfinx(instruction.r1_name.as_ref(), &name, fp_mode)?;
+        let fs2 = parse_fpr_or_zfinx(instruction.r2_name.as_ref(), &name, fp_mode)?;
         return Ok(((0x50 | fmt) << 25) | (fs2 << 20) | (fs1 << 15) | (5 << 12) | (rd << 7) | 0x53);
     }
 
     Err(invalid(format!("Unsupported Zfa instruction '{name}'")))
 }
 
+#[cfg(test)]
 pub(super) fn emit(instruction: &Instruction, offset: usize) -> Result<Vec<MachineCode>, AsmError> {
-    let word = encode(instruction)?;
+    emit_with_zfinx(instruction, offset, false)
+}
+
+pub(super) fn emit_with_zfinx(
+    instruction: &Instruction,
+    offset: usize,
+    use_zfinx: bool,
+) -> Result<Vec<MachineCode>, AsmError> {
+    let mode = if use_zfinx {
+        FpRegMode::GprOnly
+    } else {
+        FpRegMode::FprOnly
+    };
+    let word = encode_with_mode(instruction, mode)?;
     Ok(vec![MachineCode::new(word, offset)])
 }

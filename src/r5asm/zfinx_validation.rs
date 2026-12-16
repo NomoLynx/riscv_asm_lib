@@ -16,11 +16,15 @@ fn double_fp_operand_slots<'a>(name: &str, inc: &'a Instruction) -> Vec<Option<&
             vec![inc.get_r0(), inc.get_r1(), inc.get_r2(), inc.get_r3()]
         }
         "fadd.d" | "fsub.d" | "fmul.d" | "fdiv.d" | "fsgnj.d" | "fsgnjn.d" | "fsgnjx.d"
-        | "fmin.d" | "fmax.d" => vec![inc.get_r0(), inc.get_r1(), inc.get_r2()],
-        "fsqrt.d" => vec![inc.get_r0(), inc.get_r1()],
-        "feq.d" | "flt.d" | "fle.d" => vec![inc.get_r1(), inc.get_r2()],
-        "fclass.d" | "fcvt.w.d" | "fcvt.wu.d" | "fcvt.s.d" | "fcvt.h.d" => vec![inc.get_r1()],
-        "fcvt.d.w" | "fcvt.d.wu" | "fcvt.d.s" | "fcvt.d.h" => vec![inc.get_r0()],
+        | "fmin.d" | "fmax.d" | "fminm.d" | "fmaxm.d" => {
+            vec![inc.get_r0(), inc.get_r1(), inc.get_r2()]
+        }
+        "fsqrt.d" | "fround.d" | "froundnx.d" => vec![inc.get_r0(), inc.get_r1()],
+        "feq.d" | "flt.d" | "fle.d" | "fleq.d" | "fltq.d" => vec![inc.get_r1(), inc.get_r2()],
+        "fclass.d" | "fcvt.w.d" | "fcvt.wu.d" | "fcvt.s.d" | "fcvt.h.d" | "fcvtmod.w.d" => {
+            vec![inc.get_r1()]
+        }
+        "fcvt.d.w" | "fcvt.d.wu" | "fcvt.d.s" | "fcvt.d.h" | "fli.d" => vec![inc.get_r0()],
         _ => Vec::new(),
     }
 }
@@ -77,6 +81,21 @@ pub(super) fn validate(
                 }
             }
         }
+    } else if matches!(lower.as_str(), "slli" | "srli" | "srai" | "slliw" | "srliw" | "sraiw") {
+        if let Ok(raw_imm) = inc.imm_to_i64() {
+            let shamt = if matches!(lower.as_str(), "srai" | "sraiw") {
+                raw_imm & !0x400
+            } else {
+                raw_imm
+            };
+            let max_bits = if lower.ends_with('w') { 32 } else { 64 };
+            if !(0..max_bits).contains(&shamt) {
+                return Err(invalid(format!(
+                    "'{lower}' shift amount must be in [0,{}], got {shamt}",
+                    max_bits - 1
+                )));
+            }
+        }
     }
 
     if !option.has_zfinx() {
@@ -101,6 +120,10 @@ pub(super) fn validate(
             | "fmv.d.x"
             | "fmv.x.h"
             | "fmv.h.x"
+            | "fmvh.x.d"
+            | "fmvp.d.x"
+            | "fmvh.x.q"
+            | "fmvp.q.x"
             | "c.flw"
             | "c.flwsp"
             | "c.fsw"

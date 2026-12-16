@@ -297,18 +297,42 @@ impl Instruction {
         let imm = match inc_name.to_lowercase().as_str() {
             "slliw" |
             "srliw" => {
-                let imm_value = pair_to_i64(p2)? & 0x1f;
+                let raw = pair_to_i64(p2)?;
+                if raw < 0 {
+                    return Err(AsmError::GeneralError(
+                        (file!(), line!()).into(),
+                        format!("'{inc_name}' shift amount cannot be negative, got {raw}"),
+                    ));
+                }
+                // Preserve protected legacy rv64i.s ('srliw t5, t0, 0xFF') 5-bit masking for non-negative immediates.
+                let imm_value = raw & 0x1f;
                 format!("{imm_value}")
             }
             "srai" => {
                 // srai encodes arithmetic shift with imm[11:5]=0b0100000 and shamt in imm[4:0] (or imm[5:0] on RV64).
-                let imm_value = (pair_to_i64(p2)? & 0x3f) | 0x400;
-                format!("{imm_value}")
+                // Parse-time allows [0, 63] (and pre-encoded 0x400..0x43f); RV32 [0, 31] is enforced at emit time in zfinx_validation.
+                let _ = build_target;
+                let raw = pair_to_i64(p2)?;
+                let shamt = if (0x400..0x440).contains(&raw) { raw & 0x3f } else { raw };
+                if !(0..64).contains(&shamt) {
+                    return Err(AsmError::GeneralError(
+                        (file!(), line!()).into(),
+                        format!("'{inc_name}' shift amount must be in [0,63], got {raw}"),
+                    ));
+                }
+                format!("{}", shamt | 0x400)
             }
             "sraiw" => {
                 // sraiw encodes arithmetic shift with imm[11:5]=0b0100000 and shamt in imm[4:0].
-                let imm_value = (pair_to_i64(p2)? & 0x1f) | 0x400;
-                format!("{imm_value}")
+                let raw = pair_to_i64(p2)?;
+                let shamt = if (0x400..0x420).contains(&raw) { raw & 0x1f } else { raw };
+                if !(0..32).contains(&shamt) {
+                    return Err(AsmError::GeneralError(
+                        (file!(), line!()).into(),
+                        format!("'{inc_name}' shift amount must be in [0,31], got {raw}"),
+                    ));
+                }
+                format!("{}", shamt | 0x400)
             }
             "rori" | "slli.uw" | "bclri" | "bexti" | "binvi" | "bseti" | "roriw" => {
                 let bits = if inc_name.eq_ignore_ascii_case("roriw") { 32 } else { i64::from(build_target) * 8 };
@@ -407,6 +431,17 @@ impl Instruction {
     }
 
     fn sym_load_to_incs(load_op: &str, p: &str, p1: &str) -> Result<Vec<Self>, AsmError> {
+        let regs = super::register::Register::new();
+        let rd_name = p.to_string();
+        if super::register::Register::is_integer_register_name(&rd_name)
+            && regs.get_register_value(Some(&rd_name)).ok() == Some(0)
+        {
+            return Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                format!("global load pseudoinstruction '{load_op} {p}, {p1}' cannot use x0/zero as base/destination"),
+            ));
+        }
+
         let (inc_name, inc_type) = Self::get_inc_and_inc_type("auipc")?;
         let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
         r.r0_name = Some(p.to_string());
@@ -426,21 +461,40 @@ impl Instruction {
     }
 
     fn sym_mem_rt_to_incs(mem_op: &str, p: &Pair<Rule>, p1: &Pair<Rule>, p2: &Pair<Rule>) -> Result<Vec<Self>, AsmError> {
-        if matches!(mem_op, "sb" | "sh" | "sw" | "sd") {
-            let regs = super::register::Register::new();
-            let src_name = p.as_str().to_string();
-            let tmp_name = p2.as_str().to_string();
-            if let (Ok(src_num), Ok(tmp_num)) = (regs.get_register_value(Some(&src_name)), regs.get_register_value(Some(&tmp_name))) {
-                if tmp_num == 0 || src_num == tmp_num {
-                    return Err(AsmError::GeneralError(
-                        (file!(), line!()).into(),
-                        format!(
-                            "global store pseudoinstruction '{mem_op} {}, {}, {}' requires a non-zero scratch register distinct from source",
-                            p.as_str(),
-                            p1.as_str(),
-                            p2.as_str()
-                        ),
-                    ));
+        let regs = super::register::Register::new();
+        let tmp_name = p2.as_str().to_string();
+        if !super::register::Register::is_integer_register_name(&tmp_name) {
+            return Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                format!("global memory pseudoinstruction '{mem_op} {}, {}, {}' requires an integer scratch register", p.as_str(), p1.as_str(), p2.as_str()),
+            ));
+        }
+        if let Ok(tmp_num) = regs.get_register_value(Some(&tmp_name)) {
+            if tmp_num == 0 {
+                return Err(AsmError::GeneralError(
+                    (file!(), line!()).into(),
+                    format!(
+                        "global memory pseudoinstruction '{mem_op} {}, {}, {}' requires a non-zero scratch register",
+                        p.as_str(),
+                        p1.as_str(),
+                        p2.as_str()
+                    ),
+                ));
+            }
+            if matches!(mem_op, "sb" | "sh" | "sw" | "sd") {
+                let src_name = p.as_str().to_string();
+                if let Ok(src_num) = regs.get_register_value(Some(&src_name)) {
+                    if src_num == tmp_num {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            format!(
+                                "global store pseudoinstruction '{mem_op} {}, {}, {}' requires a scratch register distinct from source",
+                                p.as_str(),
+                                p1.as_str(),
+                                p2.as_str()
+                            ),
+                        ));
+                    }
                 }
             }
         }
@@ -565,23 +619,23 @@ impl Instruction {
 
         let r_shiftleft = Self::new_slli(rd, rd, 32);
         let r_shiftright = Self::new_srli(rd, rd, 32);
+        let (low, high) = Self::get_low12_and_high_with_sign_process(imm);
+        let low_s = (((low as i32) << 20) >> 20) as i64;
 
         if imm < 0 {
-            let (low, high) = Self::get_low12_and_high_with_sign_process(imm);
-            let r  = Self::new_lui(rd, high.into());
-            
+            let r = Self::new_lui(rd, high.into());
+
             if low == 0 {
                 Ok(vec![r])
             }
             else {
-                let r2 = Self::new_addi(rd, rd, low.into());
+                let r2 = Self::new_addi(rd, rd, low_s);
                 Ok(vec![r, r2])
             }
         }
         else {
             if can_fits_in_32i(imm) {
-                let (low, high) = Self::get_low12_and_high_with_sign_process(imm);
-                let r  = Self::new_lui(rd, high.into());
+                let r = Self::new_lui(rd, high.into());
                 if low == 0 {
                     if high & 0x8_0000 == 0 {
                         Ok(vec![r])
@@ -592,35 +646,23 @@ impl Instruction {
                 }
                 else {
                     if high & 0x8_0000 == 0 {
-                        let r2 = Self::new_addi(rd, rd, low.into());
+                        let r2 = Self::new_addi(rd, rd, low_s);
                         Ok(vec![r, r2])
                     }
                     else {
-                        let r2 = Self::new_addi(rd, rd, low.into());
+                        let r2 = Self::new_addi(rd, rd, low_s);
                         Ok(vec![r, r2, r_shiftleft, r_shiftright])
                     }
                 }
             }
             else {
-                let (low, high) = Self::get_low12_and_high_with_sign_process(imm);
-                let r  = Self::new_lui(rd, high.into());
+                let r = Self::new_lui(rd, high.into());
                 if low == 0 {
-                    if high & 0x8_0000 == 0 {
-                        Ok(vec![r, r_shiftleft, r_shiftright])
-                    }
-                    else {
-                        Ok(vec![r, r_shiftleft, r_shiftright])
-                    }
+                    Ok(vec![r, r_shiftleft, r_shiftright])
                 }
                 else {
-                    if high & 0x8_0000 == 0 {
-                        let r2 = Self::new_addi(rd, rd, low.into());
-                        Ok(vec![r, r2, r_shiftleft, r_shiftright])
-                    }
-                    else {
-                        let r2 = Self::new_addi(rd, rd, low.into());
-                        Ok(vec![r, r2, r_shiftleft, r_shiftright])
-                    }
+                    let r2 = Self::new_addi(rd, rd, low_s);
+                    Ok(vec![r, r2, r_shiftleft, r_shiftright])
                 }
             }
         }    
@@ -1876,20 +1918,7 @@ impl Instruction {
                                             Ok([r].to_vec())
                                         }
                                         else {
-                                            let (inc_name, inc_type) = Self::get_inc_and_inc_type("auipc")?;
-                                            let mut hi = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                                            hi.r0_name = Some("t0".to_string());
-                                            hi.set_imm_from_pair(p);
-                                            hi.rel_fun = Some("%pcrel_hi".to_string());
-
-                                            let (inc_name2, inc_type2) = Self::get_inc_and_inc_type("jalr")?;
-                                            let mut lo = Self::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
-                                            lo.r0_name = Some("x0".to_string());
-                                            lo.r1_name = Some("t0".to_string());
-                                            lo.set_imm_from_pair(p);
-                                            lo.rel_fun = Some("%pcrel_lo".to_string());
-
-                                            Ok([hi, lo].to_vec())
+                                            Self::expand_far_literal_jump("x0", "t0", imm_value, "j")
                                         }
                                     }
                                 }
@@ -1908,21 +1937,7 @@ impl Instruction {
                                             Ok([r].to_vec())
                                         }
                                         else {
-                                            let (low, high) = Self::get_low12_and_high_with_sign_process(imm_value);
-                                            let (inc_name, inc_type) = Self::get_inc_and_inc_type("auipc")?;
-                                            let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                                            r.r0_name = Some("ra".to_string());
-                                            r.set_imm(Some(high.into()));
-                                            r.rel_fun = Some("%pcrel_hi".to_string());
-
-                                            let (inc_name2, inc_type2) = Self::get_inc_and_inc_type("jalr")?;
-                                            let mut r2 = Self::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
-                                            r2.r0_name = Some("ra".to_string());
-                                            r2.r1_name = Some("ra".to_string());
-                                            r2.set_imm(Some(low.into()));
-                                            r2.rel_fun = Some("%pcrel_lo".to_string());
-
-                                            Ok([r, r2].to_vec())
+                                            Self::expand_far_literal_jump("ra", "ra", imm_value, "call")
                                         }
                                     }
                                 }
@@ -1941,21 +1956,7 @@ impl Instruction {
                                             Ok([r].to_vec())
                                         }
                                         else {
-                                            let (low, high) = Self::get_low12_and_high_with_sign_process(imm_value);
-                                            let (inc_name, inc_type) = Self::get_inc_and_inc_type("auipc")?;
-                                            let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                                            r.r0_name = Some("x6".to_string());
-                                            r.set_imm(Some(high.into()));
-                                            r.rel_fun = Some("%pcrel_hi".to_string());
-
-                                            let (inc_name2, inc_type2) = Self::get_inc_and_inc_type("jalr")?;
-                                            let mut r2 = Self::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
-                                            r2.r0_name = Some("x0".to_string());
-                                            r2.r1_name = Some("x6".to_string());
-                                            r2.set_imm(Some(low.into()));
-                                            r2.rel_fun = Some("%pcrel_lo".to_string());
-
-                                            Ok([r, r2].to_vec())
+                                            Self::expand_far_literal_jump("x0", "x6", imm_value, "tail")
                                         }
                                     }
                                 }
@@ -2223,7 +2224,31 @@ impl Instruction {
     }
 
     pub (crate) fn is_within_1m(imm:i64) -> bool {
-        imm >= ( -1 * 2i64.pow(21) ) && imm <= (2i64.pow(21) - 4)
+        (-1_048_576..=1_048_574).contains(&imm) && (imm & 1) == 0
+    }
+
+    fn expand_far_literal_jump(rd_reg: &str, base_reg: &str, imm_value: i64, mnemonic: &str) -> Result<Vec<Self>, AsmError> {
+        if (imm_value & 1) != 0 || !(-0x8000_0800..=0x7fff_f7fe).contains(&imm_value) {
+            return Err(AsmError::GeneralError(
+                (file!(), line!()).into(),
+                format!("'{mnemonic}' literal PC-relative offset {imm_value} must be even and within signed 32-bit auipc+jalr range"),
+            ));
+        }
+        let (low, high) = Self::get_low12_and_high_with_sign_process(imm_value);
+        let low_s = (((low as i32) << 20) >> 20) as i64;
+
+        let (inc_name, inc_type) = Self::get_inc_and_inc_type("auipc")?;
+        let mut hi = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
+        hi.r0_name = Some(base_reg.to_string());
+        hi.set_imm_value(&high.to_string());
+
+        let (inc_name2, inc_type2) = Self::get_inc_and_inc_type("jalr")?;
+        let mut lo = Self::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
+        lo.r0_name = Some(rd_reg.to_string());
+        lo.r1_name = Some(base_reg.to_string());
+        lo.set_imm_value(&low_s.to_string());
+
+        Ok(vec![hi, lo])
     }
 
     pub (crate) fn get_low12_and_high(imm:i64) -> (u32, u32) {
@@ -2235,7 +2260,7 @@ impl Instruction {
     pub (crate) fn get_low12_and_high_with_sign_process(imm:i64) -> (u32, u32) {
         let (low, high) = Self::get_low12_and_high(imm);
         if low & 0x800 != 0 {
-            (low, high+1)
+            (low, (high + 1) & 0xfffff)
         }
         else {
             (low, high)

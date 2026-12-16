@@ -181,7 +181,7 @@ fn vector_rejects_invalid_immediates_masks_overlaps_and_register_classes() {
         "vfwmaccbf16.vv v0, v20, v16, v0.t",
         "vfwmaccbf16.vv v16, v20, v16",
         "vfncvtbf16.f.f.w v0, v16, v0.t",
-        "vfncvtbf16.f.f.w v16, v16",
+        "vfwcvtbf16.f.f.v v16, v16",
         "vbrev8.v v0, v16, v0.t",
         "vandn.vx v8, v16, f2",
         "vzext.vf2 v0, v4, v0.t",
@@ -660,5 +660,50 @@ fn vector_ch30_pseudoinstructions_and_aliases_match_binutils_and_reject_invalid_
             Ok(())
         });
         assert!(res.is_err(), "expected error on invalid vector pseudo '{bad}'");
+    }
+
+    // Phase 10 audit checks:
+    // 1. Default 1-token / 3-token vtypei shorthand (RVV 1.0 Sec 30.6.1) + parse_vwidth ordering
+    assert_eq!(encode_one("vsetvli a2, a1, e32").unwrap(), (0b010000 << 20) | (11 << 15) | (7 << 12) | (12 << 7) | 0x57);
+    assert_eq!(encode_one("vsetvli a2, a1, e64, ta, ma").unwrap(), (0b11011000 << 20) | (11 << 15) | (7 << 12) | (12 << 7) | 0x57);
+    assert_eq!(encode_one("vsetivli a2, 4, e16").unwrap(), (0b11 << 30) | (0b001000 << 20) | (4 << 15) | (7 << 12) | (12 << 7) | 0x57);
+    assert!(matches!(super::vector_pest::parse_vwidth("vl1re16.v"), Some(super::vector_inc::VWidth::E16)));
+    assert!(matches!(super::vector_pest::parse_vwidth("vl8re32.v"), Some(super::vector_inc::VWidth::E32)));
+    assert!(matches!(super::vector_pest::parse_vwidth("vlseg8e64.v"), Some(super::vector_inc::VWidth::E64)));
+    assert!(matches!(super::vector_pest::parse_vwidth("vl1r.v"), Some(super::vector_inc::VWidth::E8)));
+
+    // 2. Legal narrowing vfncvtbf16.f.f.w vd == vs2 must succeed (while widening vfwcvtbf16.f.f.v vd == vs2 fails)
+    assert_eq!(encode_one("vfncvtbf16.f.f.w v8, v8").unwrap(), (0x12 << 26) | (1 << 25) | (8 << 20) | (29 << 15) | (1 << 12) | (8 << 7) | 0x57);
+
+    // 3. RVV 1.0 overlap rejections & indexed load/store x-register rejection
+    for bad_rvv in [
+        "vfwcvtbf16.f.f.v v8, v8",
+        "vcompress.vm v8, v8, v4",
+        "vcompress.vm v8, v4, v8",
+        "vmsbf.m v8, v8",
+        "vmsof.m v8, v8",
+        "vmsif.m v8, v8",
+        "viota.m v8, v8",
+        "vrgather.vv v8, v8, v4",
+        "vrgather.vv v8, v4, v8",
+        "vrgatherei16.vv v8, v8, v4",
+        "vrgatherei16.vv v8, v4, v8",
+        "vrgather.vx v8, v8, a1",
+        "vrgather.vi v8, v8, 2",
+        "vslideup.vx v8, v8, a1",
+        "vslideup.vi v8, v8, 1",
+        "vslide1up.vx v8, v8, a1",
+        "vluxei32.v v8, (a0), x4",
+        "vloxseg2ei16.v v8, (a0), x4",
+    ] {
+        let mut cfg = CodeGenConfiguration::default();
+        let res = Instruction::from_string(bad_rvv, &mut cfg).and_then(|ins| {
+            let regs = Register::new();
+            for i in &ins {
+                emit_vector_instruction(i, &regs, 0)?;
+            }
+            Ok(())
+        });
+        assert!(res.is_err(), "expected error on illegal RVV form '{bad_rvv}'");
     }
 }

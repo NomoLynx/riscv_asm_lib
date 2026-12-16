@@ -68,10 +68,16 @@ impl Section {
     }
 
     pub (crate) fn update_item_offset(&mut self) -> Result<(), AsmError> {
-        let mut offset = 0;
+        let mut offset = 0usize;
         for n in self.section_items.iter_mut() {
             n.set_offset(offset);
-            offset = offset + n.get_item().get_size()?;
+            if let Some(align) = n.get_align() {
+                let padding_size = calculate_padding((self.sectino_offset + offset) as u64, align) as usize;
+                n.set_padding_data(padding_size as u32);
+                offset += padding_size;
+            } else {
+                offset += n.get_item().get_size()?;
+            }
         }
 
         self.section_length = offset;
@@ -126,18 +132,20 @@ impl Section {
     /// update the offset of an instruction or data directive
     /// also need to expand .align to meet the alignment requirement
     pub (crate) fn update_offset(&mut self) {
-        let mut padding = 0;
+        let mut rel_offset = 0usize;
         for item in self.section_items.iter_mut() {
-            item.set_offset(item.get_offset() + self.sectino_offset + padding);
+            let va = self.sectino_offset + rel_offset;
+            item.set_offset(va);
             if let Some(align) = item.get_align() {
-                let item_offset = item.get_offset();
-                let padding_size = calculate_padding(item_offset as u64, align);
-                padding += padding_size as usize;
+                let padding_size = calculate_padding(va as u64, align) as usize;
                 item.set_padding_data(padding_size as u32);
+                rel_offset += padding_size;
+            } else {
+                rel_offset += item.get_item().get_size().unwrap_or(0);
             }
         }
 
-        self.section_length += padding;
+        self.section_length = rel_offset;
     }
 
     pub fn get_label_offset_table(&self) -> &LabelOffsetTable {
