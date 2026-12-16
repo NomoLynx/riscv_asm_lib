@@ -81,7 +81,11 @@ pub fn parse_vwidth(inc_name: &str) -> Option<VWidth> {
 }
 
 pub fn parse_vtypei(spec: &str) -> Option<u16> {
-    let normalized = spec.to_ascii_lowercase().replace(' ', "");
+    let normalized: String = spec
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
     let parts = normalized
         .split(',')
         .filter(|part| !part.is_empty())

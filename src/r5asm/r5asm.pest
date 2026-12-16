@@ -739,7 +739,8 @@ rv_v_mem_3op_incs = @{
         (^"vluxei" | ^"vloxei" | ^"vsuxei" | ^"vsoxei") ~ v_mem_eew ~ ^".v"
     ) ~ !(ASCII_ALPHANUMERIC | "_" | ".")
 }
-vtypei = { v_sew ~ ("," ~ v_lmul)? ~ ("," ~ v_tail_policy ~ ("," ~ v_mask_policy)?)? }
+v_hws = _{ (" " | "\t")* }
+vtypei = @{ v_sew ~ (v_hws ~ "," ~ v_hws ~ v_lmul)? ~ (v_hws ~ "," ~ v_hws ~ v_tail_policy ~ (v_hws ~ "," ~ v_hws ~ v_mask_policy)?)? }
 v_sew = _{ ^"e8" | ^"e16" | ^"e32" | ^"e64" | ^"e128" | ^"e256" | ^"e512" | ^"e1024" }
 v_lmul = _{ ^"mf8" | ^"mf4" | ^"mf2" | ^"m1" | ^"m2" | ^"m4" | ^"m8" }
 v_tail_policy = _{ ^"ta" | ^"tu" }
