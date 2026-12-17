@@ -515,19 +515,62 @@ impl AsmProgram {
 
             section.update_item_offset()?;
 
-            if !resolved_label_branches.is_empty() {
+            // Iteratively relax any jal whose displacement crossed ±1 MiB after earlier jal expansions, then finalize displacements.
+            while !resolved_label_branches.is_empty() {
                 let stabilized_labels = section.generate_label_and_offset();
-                let all_items = section.get_all_items_mut();
-                for (idx, lbl) in resolved_label_branches {
-                    let current_offset = all_items[idx].get_offset();
-                    if let Some(target_offset) = stabilized_labels.get_single_label_offset(&lbl, Some(current_offset)) {
-                        let offset = target_offset as i64 - current_offset as i64;
-                        if let Some(inc) = all_items[idx].get_inc_mut() {
-                            inc.set_imm_value(&offset.to_string());
-                            inc.set_virtual_address((current_offset as i64 + offset) as u32);
+                let mut to_relax: Vec<(usize, String)> = Vec::new();
+                {
+                    let all_items = section.get_all_items();
+                    for &(idx, ref lbl) in &resolved_label_branches {
+                        let current_offset = all_items[idx].get_offset();
+                        if let Some(target_offset) = stabilized_labels.get_single_label_offset(lbl, Some(current_offset)) {
+                            let offset = target_offset as i64 - current_offset as i64;
+                            if all_items[idx]
+                                .get_inc()
+                                .is_some_and(|inc| inc.name.eq_ignore_ascii_case("jal"))
+                                && !Instruction::is_within_1m(offset)
+                            {
+                                to_relax.push((idx, lbl.clone()));
+                            }
                         }
                     }
                 }
+                if to_relax.is_empty() {
+                    let all_items = section.get_all_items_mut();
+                    for (idx, lbl) in resolved_label_branches {
+                        let current_offset = all_items[idx].get_offset();
+                        if let Some(target_offset) = stabilized_labels.get_single_label_offset(&lbl, Some(current_offset)) {
+                            let offset = target_offset as i64 - current_offset as i64;
+                            if let Some(inc) = all_items[idx].get_inc_mut() {
+                                inc.set_imm_value(&offset.to_string());
+                                inc.set_virtual_address((current_offset as i64 + offset) as u32);
+                            }
+                        }
+                    }
+                    break;
+                }
+                let relax_map: HashMap<usize, String> = to_relax.into_iter().collect();
+                let branch_map: HashMap<usize, String> = resolved_label_branches.into_iter().collect();
+                let old_items = std::mem::take(section.get_all_items_mut());
+                let mut rebuilt = Vec::with_capacity(old_items.len() + relax_map.len());
+                let mut next_branches = Vec::new();
+                for (idx, mut item) in old_items.into_iter().enumerate() {
+                    if let Some(lbl) = relax_map.get(&idx) {
+                        if let Some(inc) = item.get_inc_mut() {
+                            inc.set_imm_value(lbl);
+                        }
+                        let expanded = Self::get_offset_in_jal(&item, &stabilized_labels)?;
+                        rebuilt.extend(expanded);
+                    } else {
+                        if let Some(lbl) = branch_map.get(&idx) {
+                            next_branches.push((rebuilt.len(), lbl.clone()));
+                        }
+                        rebuilt.push(item);
+                    }
+                }
+                section.set_all_items(rebuilt);
+                section.update_item_offset()?;
+                resolved_label_branches = next_branches;
             }
         }
 
@@ -712,7 +755,8 @@ impl AsmProgram {
                         let offset = target_offset as i64 - current_offset as i64;
                         if name == "jal" && !Instruction::is_within_1m(offset) {
                             let rd = inc.get_r0().map(|r| r.as_str()).unwrap_or("x0");
-                            let base_reg = if rd == "x0" { "t0" } else { rd };
+                            let rd_is_zero = rd.eq_ignore_ascii_case("x0") || rd.eq_ignore_ascii_case("zero");
+                            let base_reg = if rd_is_zero { "t0" } else { rd };
 
                             let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
                             let mut hi = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
@@ -722,7 +766,7 @@ impl AsmProgram {
 
                             let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
                             let mut lo = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
-                            lo.set_r0_value(if rd == "x0" { "x0" } else { rd });
+                            lo.set_r0_value(if rd_is_zero { "x0" } else { rd });
                             lo.set_r1_value(base_reg);
                             lo.set_imm_value(&label);
                             lo.rel_fun = Some("%pcrel_lo".to_string());
@@ -769,8 +813,12 @@ impl AsmProgram {
         match inc.name.to_lowercase().as_str() {
             "call" => {
                 if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    if let Some(target_offset) = label_offset.get_single_label_offset(&label, None) {
-                        let offset = target_offset as i64 - current_offset as i64 - 4;
+                    if let Some(target_offset) = label_offset.get_single_label_offset(&label, Some(current_offset)) {
+                        let offset = if target_offset > current_offset {
+                            target_offset as i64 - current_offset as i64 - 4
+                        } else {
+                            target_offset as i64 - current_offset as i64
+                        };
                         if Instruction::is_within_1m(offset) {
                             let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("jal")?;
                             let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
@@ -828,15 +876,8 @@ impl AsmProgram {
                     lo.r1_name = Some("x6".to_string());
                     lo.set_imm(Some(label.into()));
 
-                    if label_offset.get_single_label_offset(hi.get_imm().and_then(|x| x.to_string_option()).as_deref().unwrap_or(""), None).is_some() {
-                        hi.rel_fun = Some("%pcrel_hi_la".to_string());
-                        hi.operations = super::r5asm_pest::EmitOperation::ApplyOffset(0);
-                        lo.rel_fun = Some("%pcrel_lo_la".to_string());
-                        lo.operations = super::r5asm_pest::EmitOperation::ApplyOffset(4);
-                    } else {
-                        hi.rel_fun = Some("%pcrel_hi".to_string());
-                        lo.rel_fun = Some("%pcrel_lo".to_string());
-                    }
+                    hi.rel_fun = Some("%pcrel_hi".to_string());
+                    lo.rel_fun = Some("%pcrel_lo".to_string());
                     Ok(vec![
                         SectionItem2::new(0, SectionItem::Instruction(hi)),
                         SectionItem2::new(0, SectionItem::Instruction(lo)),
@@ -1564,8 +1605,8 @@ impl AsmProgram {
                         )?;
                         code_bin.append(&mut machine_codes);
                     }
-                    SectionItem::Directive(directive) if literal_words => {
-                        if directive.get_name() == &DirectiveName::Word {
+                    SectionItem::Directive(directive) => {
+                        if literal_words && directive.get_name() == &DirectiveName::Word {
                             let context = TextWordContext {
                                 labels: &addresses,
                                 location: item.get_offset(),
@@ -1681,6 +1722,7 @@ impl AsmProgram {
         }
 
         super::rve_validation::validate(inc, regs, code_option)?;
+        super::zfinx_validation::validate(inc, regs, build_target, code_option)?;
 
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvVInstructions {
             return emit_vector_instruction(inc, regs, inc_offset);
@@ -1689,7 +1731,7 @@ impl AsmProgram {
             return super::zc_instructions::emit(inc);
         }
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvZfaInstructions {
-            return super::zfa_instructions::emit(inc, inc_offset);
+            return super::zfa_instructions::emit_with_zfinx(inc, inc_offset, code_option.has_zfinx());
         }
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvHintsMopInstructions {
             return super::hints_mop_instructions::emit(inc, inc_offset);
@@ -1697,7 +1739,6 @@ impl AsmProgram {
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvExtAtomicsInstructions {
             return super::ext_atomics_instructions::emit(inc, inc_offset);
         }
-        super::zfinx_validation::validate(inc, regs, build_target, code_option)?;
         if inc.inc_extensions_and_type == BasicInstructionExtensions::RvSysCmoQInstructions {
             return super::sys_cmo_q_instructions::emit(inc, inc_offset);
         }
@@ -1715,14 +1756,21 @@ impl AsmProgram {
 
                 //if imm string has been replaced as number, it means the offset is calcuated at previous stage
                 // otherwise, lable value will be calculated here
-                let imm = if let Some(inc_imm_value) = inc.get_imm_value_from_imm_string() {
-                    inc_imm_value as u32
+                let disp: i64 = if let Ok(parsed_disp) = inc.imm_to_i64() {
+                    parsed_disp
                 }
                 else {
                     let label = inc.get_imm().and_then(|x| x.get_value()).unwrap();
                     let label_offset = labels.get(&label).unwrap().get_offset();
-                    (label_offset as i64 - item.get_offset() as i64) as u32
+                    label_offset as i64 - item.get_offset() as i64
                 };
+                if !(-4096..=4094).contains(&disp) || (disp & 1) != 0 {
+                    return Err(AsmError::ConversionFailed(
+                        (file!(), line!()).into(),
+                        format!("branch displacement {disp} out of aligned 13-bit range [-4096, 4094]"),
+                    ));
+                }
+                let imm = disp as u32;
 
                 let funct3 = if let Some(n) = inc.get_option_value_str() { n } 
                                      else { op_code.get_funct3_str()? };
@@ -1826,6 +1874,26 @@ impl AsmProgram {
                 }
                 else {                    
                     let rs1 = inc.get_register_id_as_string(InstructionRegisterName::Rs1, regs)?;
+                    if inc.rel_fun.is_none() && item.get_external_symbol().is_none() {
+                        let lower_op = inc.name.to_ascii_lowercase();
+                        if matches!(
+                            lower_op.as_str(),
+                            "addi" | "addiw" | "slti" | "sltiu" | "xori" | "ori" | "andi"
+                            | "lb" | "lh" | "lw" | "ld" | "lbu" | "lhu" | "lwu"
+                            | "flh" | "flw" | "fld" | "flq" | "jalr"
+                        ) {
+                            if let Ok(raw_imm) = inc.imm_to_i64() {
+                                if !(-2048..=2047).contains(&raw_imm)
+                                    && !(0xffff_f800..=0xffff_ffff).contains(&raw_imm)
+                                {
+                                    return Err(AsmError::ConversionFailed(
+                                        (file!(), line!()).into(),
+                                        format!("'{lower_op}' immediate {raw_imm} out of 12-bit signed range [-2048, 2047]"),
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     let value = if inc.label_virtual_address == 0 && inc.rel_fun.is_none() {
                         inc.get_imm_value_from_imm_string().map(|v| v as u32).unwrap_or(0)
                     } else {
@@ -1850,6 +1918,16 @@ impl AsmProgram {
             }
             InstructionTypes::J => {
                 let rd = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
+                if inc.rel_fun.is_none() && item.get_external_symbol().is_none() {
+                    if let Ok(disp) = inc.imm_to_i64() {
+                        if !(-1_048_576..=1_048_574).contains(&disp) || (disp & 1) != 0 {
+                            return Err(AsmError::ConversionFailed(
+                                (file!(), line!()).into(),
+                                format!("'jal' displacement {disp} out of aligned 21-bit range [-1048576, 1048574]"),
+                            ));
+                        }
+                    }
+                }
                 let imm = inc.label_virtual_address;
                 let mut imm_str: String = format!("{imm:0>21b}");
                 if imm_str.len() > 21 {
@@ -1918,6 +1996,18 @@ impl AsmProgram {
                 Ok(r)
             }
             InstructionTypes::S => {
+                if inc.rel_fun.is_none() && item.get_external_symbol().is_none() {
+                    if let Ok(raw_imm) = inc.imm_to_i64() {
+                        if !(-2048..=2047).contains(&raw_imm)
+                            && !(0xffff_f800..=0xffff_ffff).contains(&raw_imm)
+                        {
+                            return Err(AsmError::ConversionFailed(
+                                (file!(), line!()).into(),
+                                format!("'{}' store offset {raw_imm} out of 12-bit signed range [-2048, 2047]", inc.name.to_ascii_lowercase()),
+                            ));
+                        }
+                    }
+                }
                 let imm = inc.label_virtual_address;
                 let imm_len = 12;
                 let mut imm_str: String = format!("{imm:0>imm_len$b}");
@@ -1958,6 +2048,16 @@ impl AsmProgram {
             }
             InstructionTypes::U => {
                 let rd = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
+                if inc.rel_fun.is_none() && item.get_external_symbol().is_none() {
+                    if let Ok(raw_imm) = inc.imm_to_i64() {
+                        if !(-0x80000..=0xfffff).contains(&raw_imm) {
+                            return Err(AsmError::ConversionFailed(
+                                (file!(), line!()).into(),
+                                format!("'{}' upper immediate {raw_imm} out of 20-bit range [-0x80000, 0xfffff]", inc.name.to_ascii_lowercase()),
+                            ));
+                        }
+                    }
+                }
                 let imm_str_len = 20;
                 let mut imm_str: String = format!("{:0>imm_str_len$b}", inc.label_virtual_address);
                 if imm_str.len() > imm_str_len {
@@ -1970,7 +2070,7 @@ impl AsmProgram {
                 }
                 let machine_code = u32::from_str_radix(machine_code_str.as_str(), 2)
                                 .map_err(|_| AsmError::ConversionFailed((file!(), line!()).into(), format!("cannot convert {machine_code_str} to machine code in instruction type U")))?;
-                let r = [MachineCode::new1(machine_code)].to_vec();
+                let r = [MachineCode::new(machine_code, inc_offset)].to_vec();
                 Ok(r)
             }
             InstructionTypes::COMPACT => {

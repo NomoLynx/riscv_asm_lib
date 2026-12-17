@@ -605,10 +605,11 @@ impl Directive {
         }
     }
 
-    /// change align's value to byte directive
+    /// record computed alignment padding byte count in parameters[1] while preserving alignment power in parameters[0]
     pub fn set_padding_data(&mut self, size:u32) {
+        let align_power = self.parameters.first().cloned().unwrap_or_else(|| "0".to_string());
         self.inc_name = DirectiveName::Align;
-        self.parameters = vec!["0".to_string(), size.to_string()];
+        self.parameters = vec![align_power, size.to_string()];
     }
 
     /// replace parameter with new value

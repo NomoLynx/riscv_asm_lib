@@ -612,3 +612,10 @@ hsv.b,false,false,true,,h
 hsv.h,false,false,true,,h
 hsv.w,false,false,true,,h
 hsv.d,false,false,true,,h
+c.lq,true,false,false,,c
+c.lqsp,true,false,false,,c
+c.sq,false,false,false,,c
+c.sqsp,false,false,false,,c
+c.srli64,true,false,false,,c
+c.srai64,true,false,false,,c
+c.slli64,true,false,false,,c

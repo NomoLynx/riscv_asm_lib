@@ -61,27 +61,37 @@ pub fn parse_vstore_kind(inc_name: &str) -> Option<VStoreKind> {
 
 pub fn parse_vwidth(inc_name: &str) -> Option<VWidth> {
     let lower = inc_name.to_ascii_lowercase();
-    if lower.starts_with("vs1r") || lower.starts_with("vl1r") || lower.contains("8") {
-        Some(VWidth::E8)
-    } else if lower.contains("16") {
-        Some(VWidth::E16)
-    } else if lower.contains("32") {
-        Some(VWidth::E32)
-    } else if lower.contains("64") {
+    if lower.contains("e64") || lower.contains("ei64") {
         Some(VWidth::E64)
+    } else if lower.contains("e32") || lower.contains("ei32") {
+        Some(VWidth::E32)
+    } else if lower.contains("e16") || lower.contains("ei16") {
+        Some(VWidth::E16)
+    } else if lower.contains("e8")
+        || lower.contains("ei8")
+        || matches!(
+            lower.as_str(),
+            "vl1r.v" | "vl2r.v" | "vl4r.v" | "vl8r.v" | "vs1r.v" | "vs2r.v" | "vs4r.v" | "vs8r.v" | "vlm.v" | "vsm.v" | "vle1.v" | "vse1.v"
+        )
+    {
+        Some(VWidth::E8)
     } else {
         None
     }
 }
 
 pub fn parse_vtypei(spec: &str) -> Option<u16> {
-    let normalized = spec.to_ascii_lowercase().replace(' ', "");
+    let normalized: String = spec
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
     let parts = normalized
         .split(',')
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
 
-    if parts.len() < 2 {
+    if parts.is_empty() || parts.len() > 4 {
         return None;
     }
 
@@ -97,30 +107,28 @@ pub fn parse_vtypei(spec: &str) -> Option<u16> {
         _ => return None,
     };
 
-    let vlmul = match parts[1] {
-        "m1" => 0b000,
-        "m2" => 0b001,
-        "m4" => 0b010,
-        "m8" => 0b011,
-        "mf8" => 0b101,
-        "mf4" => 0b110,
-        "mf2" => 0b111,
-        _ => return None,
-    };
+    let mut vlmul: Option<u16> = None;
+    let mut vta: Option<u16> = None;
+    let mut vma: Option<u16> = None;
 
-    let mut vta = 0u16;
-    let mut vma = 0u16;
-    for part in parts.iter().skip(2) {
+    for part in parts.iter().skip(1) {
         match *part {
-            "ta" => vta = 1,
-            "tu" => vta = 0,
-            "ma" => vma = 1,
-            "mu" => vma = 0,
+            "m1" if vlmul.is_none() && vta.is_none() && vma.is_none() => vlmul = Some(0b000),
+            "m2" if vlmul.is_none() && vta.is_none() && vma.is_none() => vlmul = Some(0b001),
+            "m4" if vlmul.is_none() && vta.is_none() && vma.is_none() => vlmul = Some(0b010),
+            "m8" if vlmul.is_none() && vta.is_none() && vma.is_none() => vlmul = Some(0b011),
+            "mf8" if vlmul.is_none() && vta.is_none() && vma.is_none() => vlmul = Some(0b101),
+            "mf4" if vlmul.is_none() && vta.is_none() && vma.is_none() => vlmul = Some(0b110),
+            "mf2" if vlmul.is_none() && vta.is_none() && vma.is_none() => vlmul = Some(0b111),
+            "ta" if vta.is_none() && vma.is_none() => vta = Some(1),
+            "tu" if vta.is_none() && vma.is_none() => vta = Some(0),
+            "ma" if vma.is_none() => vma = Some(1),
+            "mu" if vma.is_none() => vma = Some(0),
             _ => return None,
         }
     }
 
-    Some((vma << 7) | (vta << 6) | (vsew << 3) | vlmul)
+    Some((vma.unwrap_or(0) << 7) | (vta.unwrap_or(0) << 6) | (vsew << 3) | vlmul.unwrap_or(0))
 }
 
 pub fn base_vector_mnemonic(inc_name: &str) -> &str {

@@ -247,7 +247,7 @@ fn try_emit_memory(inc: &Instruction, regs: &Register, name: &str, offset: usize
     let aux = match mop {
         0 => if is_ff { 16 } else { 0 },
         2 => parse_xreg(inc, regs, 2)?,
-        1 | 3 => parse_vreg(inc, regs, 2, true)?,
+        1 | 3 => parse_vreg(inc, regs, 2, false)?,
         _ => unreachable!(),
     };
     let opcode = if is_load { 0x07 } else { 0x27 };
@@ -584,6 +584,9 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
                 return Err(invalid(format!("masked '{name}' cannot write v0")));
             }
             let vs2 = parse_vreg(inc, regs, 1, false)?;
+            if vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
+            }
             let selector = match name.as_str() {
                 "vmsbf.m" => 1,
                 "vmsof.m" => 2,
@@ -624,6 +627,9 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             let vd = parse_vreg(inc, regs, 0, false)?;
             let vs2 = parse_vreg(inc, regs, 1, false)?;
             let vs1 = parse_vreg(inc, regs, 2, false)?;
+            if vd == vs2 || vd == vs1 {
+                return Err(invalid("'vcompress.vm' forbids vd overlapping vs1 or vs2"));
+            }
             return Ok(vec![MachineCode::new(encode_arith(0x17, vm, vs2, vs1, 2, vd), offset)]);
         }
         // Chapter 24 Vector BF16 (Zvfbfmin / Zvfbfwma)
@@ -634,8 +640,8 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
                 return Err(invalid(format!("masked '{name}' cannot write v0")));
             }
             let vs2 = parse_vreg(inc, regs, 1, false)?;
-            if vd == vs2 {
-                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
+            if name == "vfwcvtbf16.f.f.v" && vd == vs2 {
+                return Err(invalid("'vfwcvtbf16.f.f.v' forbids identical vd and vs2"));
             }
             let selector = if name == "vfncvtbf16.f.f.w" { 29 } else { 13 };
             return Ok(vec![MachineCode::new(encode_arith(0x12, vm, vs2, selector, 1, vd), offset)]);
@@ -994,8 +1000,8 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             }
             let vs2 = parse_vreg(inc, regs, 1, false)?;
             let vs1 = parse_vreg(inc, regs, 2, false)?;
-            if op == "vwsll" && (vd == vs2 || vd == vs1) {
-                return Err(invalid("'vwsll.vv' forbids vd overlapping vs1 or vs2"));
+            if matches!(op, "vwsll" | "vrgather" | "vrgatherei16") && (vd == vs2 || vd == vs1) {
+                return Err(invalid(format!("'{name}' forbids vd overlapping vs1 or vs2")));
             }
             return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, vs1, 0, vd), offset)]);
         }
@@ -1063,8 +1069,8 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
                 return Err(invalid(format!("masked '{name}' cannot write v0")));
             }
             let vs2 = parse_vreg(inc, regs, 1, false)?;
-            if op == "vwsll" && vd == vs2 {
-                return Err(invalid("'vwsll.vx' forbids identical vd and vs2"));
+            if matches!(op, "vwsll" | "vrgather" | "vslideup") && vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
             }
             let rs1 = parse_xreg(inc, regs, 2)?;
             return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, rs1, 4, vd), offset)]);
@@ -1080,7 +1086,7 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
             } else {
                 (parse_vreg(inc, regs, 1, false)?, parse_xreg(inc, regs, 2)?)
             };
-            if op.starts_with("vw") && vd == vs2 {
+            if (op.starts_with("vw") || op == "vslide1up") && vd == vs2 {
                 return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
             }
             return Ok(vec![MachineCode::new(encode_arith(funct6, vm, vs2, rs1, 6, vd), offset)]);
@@ -1124,8 +1130,8 @@ pub fn emit_vector_instruction(inc: &Instruction, regs: &Register, offset: usize
                 return Err(invalid(format!("masked '{name}' cannot write v0")));
             }
             let vs2 = parse_vreg(inc, regs, 1, false)?;
-            if op == "vwsll" && vd == vs2 {
-                return Err(invalid("'vwsll.vi' forbids identical vd and vs2"));
+            if matches!(op, "vwsll" | "vrgather" | "vslideup") && vd == vs2 {
+                return Err(invalid(format!("'{name}' forbids identical vd and vs2")));
             }
             let unsigned_imm = matches!(
                 op,
