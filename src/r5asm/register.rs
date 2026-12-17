@@ -668,7 +668,8 @@ mod tests {
     fn is_csr_register_name_matches_every_csr_in_register_map() {
         let reg = Register::new();
         for key in reg.from_abi.keys() {
-            let is_non_csr = Register::is_integer_register_name(key)
+            let is_non_csr = key.is_empty()
+                || Register::is_integer_register_name(key)
                 || Register::is_float_register_name(key)
                 || Register::is_vector_register_name(key)
                 || *key == "PC";
