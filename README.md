@@ -37,6 +37,13 @@ The current codebase includes the following updates and fixes:
 - Support `Zba`, `Zbb`, `Zbs`, `F`, `D`, and main integer/CSR instruction families.
 - Expose a C-friendly crate interface for embedding from native tooling.
 
+### Linker relaxation
+
+Symbolic `call` and `tail` across `.text` sections use a single `jal` when
+reachable and an `auipc`/`jalr` pair otherwise. The fixed-point layout also
+widens automatically compressed branches and jumps when their targets move
+out of range. PLT stubs always retain fixed-width instructions.
+
 Floating-point conversions accept the legal rounding options `rne`, `rtz`,
 `rdn`, `rup`, `rmm` and `dyn`. Atomic/vector options such as `aq`, `aqrel`,
 `rel` and `v0.t` are not rounding modes and are rejected on conversions rather
