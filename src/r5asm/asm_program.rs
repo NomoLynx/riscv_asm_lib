@@ -712,17 +712,16 @@ impl AsmProgram {
                     } else {
                         None
                     };
+                    let disp = va_disp.unwrap_or(disp);
                     let Some(inc) = all_items[entry.item_idx].get_inc() else {
                         continue;
                     };
 
                     if let Some(ref base_inc) = entry.uncompressed_base {
-                        let fits_rvc = Self::compact_branch_fits(inc, disp)
-                            && va_disp.is_none_or(|d| Self::compact_branch_fits(inc, d));
+                        let fits_rvc = Self::compact_branch_fits(inc, disp);
                         if !fits_rvc {
                             let is_jal = base_inc.name.eq_ignore_ascii_case("jal");
-                            let fits_1m = Instruction::is_within_1m(disp)
-                                && va_disp.is_none_or(Instruction::is_within_1m);
+                            let fits_1m = Instruction::is_within_1m(disp);
                             if is_jal && !fits_1m {
                                 actions.insert(
                                     entry.item_idx,
@@ -737,8 +736,7 @@ impl AsmProgram {
                             any_widened = true;
                         }
                     } else if inc.name.eq_ignore_ascii_case("jal") {
-                        let fits_1m = Instruction::is_within_1m(disp)
-                            && va_disp.is_none_or(Instruction::is_within_1m);
+                        let fits_1m = Instruction::is_within_1m(disp);
                         if !fits_1m {
                             actions.insert(
                                 entry.item_idx,
@@ -1002,9 +1000,8 @@ impl AsmProgram {
                     if let Some(target_offset) =
                         label_offset.get_single_label_offset_checked(&label, Some(current_offset))?
                     {
-                        let offset = target_offset as i64 - current_offset as i64;
-                        let fits_1m = Instruction::is_within_1m(offset)
-                            && va_disp.is_none_or(Instruction::is_within_1m);
+                        let offset = va_disp.unwrap_or(target_offset as i64 - current_offset as i64);
+                        let fits_1m = Instruction::is_within_1m(offset);
                         if name == "jal" && !fits_1m {
                             return Self::expand_jal_to_far_pair(inc, &label);
                         }

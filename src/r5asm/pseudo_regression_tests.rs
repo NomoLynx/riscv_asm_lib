@@ -181,6 +181,27 @@ target_lbl:
 }
 
 #[test]
+fn linker_relaxation_uses_final_virtual_layout_at_jal_boundary() {
+    let mut source = String::from(".text\n_start:\n");
+    source.push_str(&"nop\n".repeat(600));
+    source.push_str("target:\nret\n.align 20\n");
+    source.push_str(&"call target\n".repeat(900));
+    source.push_str("tail target\n");
+    let words = try_assemble_words(&source, 8).unwrap();
+    assert_eq!(
+        words.iter().filter(|word| *word & 0x7f == 0x6f).count(),
+        901,
+        "all final-VA displacements fit JAL even when the zero-based layout does not",
+    );
+    let tail = *words.last().unwrap();
+    let immediate = ((tail >> 31) << 20)
+        | (((tail >> 12) & 0xff) << 12)
+        | (((tail >> 20) & 1) << 11)
+        | (((tail >> 21) & 0x3ff) << 1);
+    assert_eq!((immediate as i32) << 11 >> 11, -1_045_680);
+}
+
+#[test]
 fn linker_relaxation_covers_tail_cross_text_sections_boundary_calls_and_rvc_widening() {
     // 1. Finding 1 & 2: Cross-.text-section j / jal / call / tail / beq relax to 1 instruction
     //    and encode exact PC-relative offsets (not truncated absolute virtual addresses).
