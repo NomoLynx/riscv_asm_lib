@@ -181,6 +181,15 @@ target_lbl:
 }
 
 #[test]
+fn linker_relaxation_binds_calls_to_text_symbols_not_data_placeholders() {
+    let words = try_assemble_words(
+        ".data\ncallee:\n.dword 0\n.text\n_start:\ncall callee\nret\ncallee:\nret\n",
+        8,
+    ).unwrap();
+    assert_eq!(words, [0x0080_00ef, 0x0000_8067, 0x0000_8067]);
+}
+
+#[test]
 fn linker_relaxation_uses_final_virtual_layout_at_jal_boundary() {
     let mut source = String::from(".text\n_start:\n");
     source.push_str(&"nop\n".repeat(600));

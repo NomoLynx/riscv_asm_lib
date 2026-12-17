@@ -1249,6 +1249,7 @@ impl AsmProgram {
 
         let regs = Register::new();
         let labels: LabelOffsetTable = self.get_labels()?.into();
+        let text_labels = self.generate_unified_text_labels();
         let all_sections = &mut self.sections;
         let sections = all_sections.iter_mut().filter(|x| x.get_section_type() == SectionType::Text);
         for section in sections {
@@ -1257,7 +1258,7 @@ impl AsmProgram {
                 let symbolic_disp = inc
                     .get_inc()
                     .and_then(|i| i.symbolic_branch_target.as_ref())
-                    .and_then(|sym| labels.get_offset(sym, current_offset, None))
+                    .and_then(|sym| text_labels.get_offset(sym, current_offset, None))
                     .map(|target_va| target_va as i64 - current_offset as i64);
                 if let Some(disp) = symbolic_disp {
                     if let Some(instruction) = inc.get_inc_mut() {
