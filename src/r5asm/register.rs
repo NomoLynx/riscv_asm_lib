@@ -626,6 +626,7 @@ impl Register {
             || (normalized.starts_with("PMPADDR") && normalized["PMPADDR".len()..].parse::<u8>().is_ok_and(|n| n <= 63))
             || (normalized.starts_with("MHPMEVENT") && normalized["MHPMEVENT".len()..].parse::<u8>().is_ok_and(|n| (3..=31).contains(&n)))
             || (normalized.starts_with("MHPMCOUNTER") && normalized.strip_suffix('H').unwrap_or(&normalized)["MHPMCOUNTER".len()..].parse::<u8>().is_ok_and(|n| (3..=31).contains(&n)))
+            || (normalized.starts_with("HPMCOUNTER") && normalized.strip_suffix('H').unwrap_or(&normalized)["HPMCOUNTER".len()..].parse::<u8>().is_ok_and(|n| (3..=31).contains(&n)))
         {
             return true;
         }
@@ -649,12 +650,45 @@ impl Register {
                 | "CYCLE"  |  "TIME"  |  "INSTRET"
                 | "CYCLEH"  |  "TIMEH"  |  "INSTRETH"
                 | "MVENDORID"  |  "MARCHID"  |  "MIMPID"  |  "MHARTID"
-                | "FFLAGS" | "FRM" | "FCSR" | "SSP" | "JVT"
+                | "FFLAGS" | "FRM" | "FCSR" | "SSP" | "SEED" | "JVT"
                 | "VSTART" | "VXSAT" | "VXRM" | "VCSR" | "VL" | "VTYPE" | "VLENB"
         )
     }
 
     fn has_numeric_suffix(name: &str, prefix_len: usize) -> bool {
         name.len() > prefix_len && name[prefix_len..].chars().all(|ch| ch.is_ascii_digit())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Register;
+
+    #[test]
+    fn is_csr_register_name_matches_every_csr_in_register_map() {
+        let reg = Register::new();
+        for key in reg.from_abi.keys() {
+            let is_non_csr = Register::is_integer_register_name(key)
+                || Register::is_float_register_name(key)
+                || Register::is_vector_register_name(key)
+                || *key == "PC";
+            assert_eq!(
+                Register::is_csr_register_name(key),
+                !is_non_csr,
+                "CSR predicate mismatch for '{key}'"
+            );
+            assert_eq!(
+                Register::is_csr_register_name(key.to_ascii_lowercase()),
+                !is_non_csr,
+                "Lowercase CSR predicate mismatch for '{key}'"
+            );
+        }
+        assert!(Register::is_csr_register_name("seed"));
+        assert!(Register::is_csr_register_name("hpmcounter3"));
+        assert!(Register::is_csr_register_name("hpmcounter31"));
+        assert!(Register::is_csr_register_name("hpmcounter3h"));
+        assert!(Register::is_csr_register_name("hpmcounter31h"));
+        assert!(!Register::is_csr_register_name("hpmcounter2"));
+        assert!(!Register::is_csr_register_name("hpmcounter32"));
     }
 }
