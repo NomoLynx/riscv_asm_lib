@@ -58,6 +58,7 @@ pub mod elf_section;
 pub mod linker_config;
 pub mod macro_instruction;
 pub mod asm_error;
+pub mod diagnostics;
 pub mod asm_program;
 pub mod r5inc;
 pub mod foreign_data;

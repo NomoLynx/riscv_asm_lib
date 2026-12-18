@@ -398,10 +398,12 @@ impl ElfFile {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
+        self.try_to_bytes().expect("Invalid ELF segment layout")
+    }
+
+    pub fn try_to_bytes(&self) -> Result<Vec<u8>, String> {
         let program_headers = self.layout_program_headers();
-        if let Err(err) = self.validate_layout(&program_headers) {
-            panic!("Invalid ELF segment layout: {}", err);
-        }
+        self.validate_layout(&program_headers)?;
 
         let mut bytes = Vec::new();
         
@@ -430,7 +432,7 @@ impl ElfFile {
             if offset + entry.data.len() > bytes.len() {
                 bytes.extend_from_slice(&entry.data);
             } else {
-                panic!("offset + offset cannot be smaller than current bytes length which means overwrite")
+                return Err("ELF note segment would overwrite previously serialized bytes".to_string());
             }
         }
 
@@ -456,7 +458,7 @@ impl ElfFile {
             if offset + entry.data.len() > bytes.len() {
                 bytes.extend_from_slice(&entry.data);
             } else {
-                panic!("offset + offset cannot be smaller than current bytes length which means overwrite")
+                return Err("ELF segment would overwrite previously serialized bytes".to_string());
             }
         }
 
@@ -468,7 +470,7 @@ impl ElfFile {
         // add section headers
         bytes.extend(self.section_headers.clone());
 
-        bytes
+        Ok(bytes)
     }
 
     pub fn from_bytes(data: &[u8]) -> Result<Self, &'static str> {
@@ -561,7 +563,7 @@ impl ElfFile {
 
     /// Save the ELF file to disk
     pub fn save(&self, filename: &str) -> Result<(), String> {
-        let bytes = self.to_bytes();
+        let bytes = self.try_to_bytes()?;
         File::create(filename)
             .map_err(|e| format!("Failed to create file: {}", e))?
             .write_all(&bytes)
@@ -576,7 +578,7 @@ impl ElfFile {
         
         // read elf header
         let code = markdown.get_codes_after_header("ELF Header");
-        let bin_str = code.get(0).unwrap().get_code();
+        let bin_str = code.first().ok_or("Markdown ELF input has no ELF Header code block")?.get_code();
         let header = ElfHeader::deserialize_elf(bin_str)?;
 
         // read program headers

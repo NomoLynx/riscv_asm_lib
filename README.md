@@ -95,6 +95,109 @@ let program = parse_asm(src, &mut config).expect("assembly failed");
 
 ---
 
+## Unified build reports
+
+The existing assembly/snippet/manifest entry points retain their signatures and
+return types. They now use one build-scoped diagnostic pipeline internally.
+Nested assembler calls reuse their owning build. Independent builds do not
+reconfigure the process logger or share output filenames.
+
+Use the report-enabled APIs for structured diagnostics and optional persistent
+output:
+
+```rust
+use riscv_asm_lib::r5asm::{
+    assembler::build_asm_with_report,
+    code_gen_config::CodeGenConfiguration,
+    diagnostics::ReportOptions,
+};
+
+let options = ReportOptions {
+    report_root: Some("build-reports".into()),
+    trace: true,
+    artifacts: true,
+    ..ReportOptions::default()
+};
+let outcome = build_asm_with_report(
+    "program.s", "program.elf", &mut CodeGenConfiguration::default(), &options,
+);
+// Inspect the report even when assembly or a requested report sink failed.
+let report = &outcome.report;
+let directory = &outcome.report_directory;
+outcome.result?;
+# Ok::<(), riscv_asm_lib::r5asm::asm_error::AsmError>(())
+```
+
+Also available: `build_with_report`, `parse_asm_with_report`,
+`build_asm_from_ini_with_report`, `build_asm_solution_to_file_with_report`,
+and `build_asm_snippet_with_report`. `diagnostics::in_context` contributes events
+to a caller-owned `core_utils::diagnostics::BuildContext` without finishing it;
+this is the integration boundary for compiler passes and allocator statistics.
+Domain error types and optimization policies remain separate.
+
+An executable example supports single sources and manifests:
+
+```powershell
+cargo run --locked --example report_build -- program.s program.elf build-reports --trace --artifacts
+```
+
+Each explicit report run creates a unique `<report-root>/<build-id>/` directory
+with `events.jsonl`, `summary.json`, and optional `artifacts/`. With no report
+root, reports stay in memory. Artifacts require an explicit root. Legacy entry
+points render diagnostics/status to the console; report APIs are quiet unless
+`console` is requested.
+Assembly messages are no longer duplicated into the process-global
+`logs/app.log`; select a report root to persist them. Other `core_utils` users
+outside an assembly scope retain their existing logging behavior.
+
+**Intentional debug-output change:** builds no longer overwrite
+`linker_debug.md`, `text_section_debug.s`, or `temp.s` in the working/output
+directory. Request `ReportOptions::artifacts` to collect linker maps, final
+assembly, and companion-expanded assembly under the report directory. The old
+`generate_bin_and_code` configuration accessor remains API-compatible but no
+longer authorizes fixed-name filesystem side effects.
+
+Schema v1 events include build/sequence/parent identities, component and phase,
+event kind, severity/code when applicable, source span, a separate implementation
+location, and structured details. Pass events record outcome and elapsed time.
+Detailed expansion, compaction, branch-resolution/relaxation, and section-layout
+events are opt-in. The final ELF event records actual output size, not a runtime
+instruction count. Reporting does not change emitted code or enable optimization.
+
+Input coordinates use UTF-8 byte offsets, 1-based lines/Unicode-character columns,
+and half-open spans. Manifest sources retain their original file coordinates.
+Generated companion sources reference their original container span; precise
+Markdown-cell/JSON-property mappings are not invented. Expanded instructions
+retain their originating assembly item. A diagnostic is recorded once at the
+owning build boundary; lower-level error-helper messages become its local context.
+Malformed existing companions now fail explicitly instead of being silently
+discarded; a CSV companion without a configured CSV action still generates no
+data, but reports a warning. Companion discovery distinguishes optional
+absence from wrong path types and directory/entry I/O failures.
+
+Returned reports retain the assembly error and any reporting failures separately.
+A requested sink failure makes an otherwise successful operation return an error;
+an existing assembly error is not replaced. A report directory may be partial
+after an I/O failure: inspect `reporting_failures`, not merely directory existence.
+Input-reachable duplicate branch symbols, missing external-version metadata, and
+ELF serialization errors use checked paths in the build pipeline. Existing
+infallible low-level APIs keep their compatibility behavior and offer checked
+alternatives (`get_single_label_offset_checked`, `try_insert_external_function`,
+`try_insert_external_functions`, `try_to_bytes`).
+
+Exports default to source IDs instead of paths, omit file contents, raw legacy
+error/debug context, and payload fields named `source_text`, `source_excerpt`,
+or ending in `_source_text`. `ExportOptions` explicitly enables paths/source text
+for trusted local use. Diagnostic text and payloads may still contain identifiers,
+literals, and operational metadata: this is not a general secret scrubber.
+Review exports before sharing. Debug artifacts contain code/data by explicit
+request and are not redacted. There is no upload, model dependency, automatic
+repair, or change to the QEMU guest-exit acceptance rules.
+
+The scoped legacy-log bridge is synchronous and thread-local; its guards restore
+the parent on exit. Work on another thread must explicitly enter the desired
+context. Outside a build scope `core_utils` logging behavior is unchanged.
+
 ## Multi-file project builds
 
 The assembler supports building more than one assembly source file through `ASMSolution` and INI-based project configuration.

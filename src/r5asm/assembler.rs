@@ -6,8 +6,7 @@ use pest::Parser;
 
 use core_utils::debug::*;
 use parser_lib::markdown_lang::*;
-use pest::error::Error;
-use pest::error::LineColLocation;
+use pest::error::InputLocation;
 use crate::r5asm::asm_solution::CompileFileAction;
 use crate::r5asm::foreign_data::csv_data::CSVData;
 use crate::r5asm::foreign_data::flowchart_data::FlowchartAsm;
@@ -15,6 +14,7 @@ use crate::r5asm::foreign_data::*;
 use crate::r5asm::state_machine_code::from_state1_to_asm;
 
 use super::asm_error::AsmError;
+use super::diagnostics::{self, BuildOutcome, ReportOptions};
 use super::build_snippet_parameters::BuildSnippetParameters;
 use super::register::Register;
 use super::elf_section::*;
@@ -22,16 +22,20 @@ use super::asm_program::*;
 use parser_lib::common::ParsingError;
 use super::{asm_solution::ASMSolution, code_gen_config::CodeGenConfiguration, r5asm_pest::{R5AsmParser, Rule}};
 
-fn pest_error_to_line<R: pest::RuleType>(err: &Error<R>) -> usize {
-    match err.line_col {
-        LineColLocation::Pos((line, _column)) => line,
-        LineColLocation::Span((line, _column), _) => line,
+fn pest_error_to_line<R: pest::RuleType>(error: &pest::error::Error<R>) -> usize {
+    match error.line_col {
+        pest::error::LineColLocation::Pos((line, _)) |
+        pest::error::LineColLocation::Span((line, _), _) => line,
     }
 }
 
 /// parse asm input string with default configuration, mainly for 
 /// source code simulator, use 100 as base PC value for .text section
 pub fn parse_asm_use_default_config(input:&str) -> Result<AsmProgram, AsmError> {
+    diagnostics::legacy(|| parse_asm_use_default_config_inner(input))
+}
+
+fn parse_asm_use_default_config_inner(input:&str) -> Result<AsmProgram, AsmError> {
     let mut config = CodeGenConfiguration::default();
     let mut program = parse_asm(input, &mut config)?;
 
@@ -46,12 +50,29 @@ pub fn parse_asm_use_default_config(input:&str) -> Result<AsmProgram, AsmError> 
 }
 
 pub fn parse_asm(input:&str, config:&mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
-    let mut pairs = R5AsmParser::parse(Rule::asm_prog, input).map_err(|e| {
-        let line = pest_error_to_line(&e) as u32;
-        let err_str = format!("Assembler Parsing error: {e} @ {line}");
-        error_string(err_str.clone());
-        AsmError::GeneralError((file!(), line).into(), format!("error: {err_str}"))
-    })?;
+    diagnostics::legacy(|| diagnostics::with_source("<memory>", input, None, || {
+        diagnostics::phase("parse", || parse_asm_inner(input, config))
+    }))
+}
+
+pub fn parse_asm_with_report(input: &str, config: &mut CodeGenConfiguration, options: &ReportOptions) -> BuildOutcome<AsmProgram> {
+    diagnostics::with_report(options, || parse_asm(input, config))
+}
+
+fn parse_asm_inner(input:&str, config:&mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
+    let mut pairs = match R5AsmParser::parse(Rule::asm_prog, input) {
+        Ok(pairs) => pairs,
+        Err(error) => {
+            let (start, end) = match error.location {
+                InputLocation::Pos(position) => (position, position),
+                InputLocation::Span((start, end)) => (start, end),
+            };
+            let source = diagnostics::source_span(input, start, end)?;
+            diagnostics::note_failure("ASM_PARSE", &format!("assembly syntax error: {:?}", error.variant), source, None);
+            let line = pest_error_to_line(&error);
+            return Err(AsmError::GeneralError((file!(), line!()).into(), format!("Assembler parsing error: {error} @ {line}")));
+        }
+    };
 
     if let Some(pair) = pairs.find(|n| n.as_str().len() == input.len()) {
         let _line_index_guard = super::instruction::push_active_line_index(input);
@@ -61,10 +82,7 @@ pub fn parse_asm(input:&str, config:&mut CodeGenConfiguration) -> Result<AsmProg
                 prog.validate_section_semantics()?;
                 Ok(prog)
             }
-            Err(_e) => {
-                error_str("cannot get program from Rule::START");
-                Err(AsmError::ParsingConversionError((file!(), line!()).into(), format!("cannot get program from Rule::START")) )
-            }
+            Err(error) => Err(error),
         }
     }
     else {
@@ -138,7 +156,7 @@ pub fn get_additional_file_and_folder(file_path:&str) -> Option<(String, String)
 
 /// load an ASMSolution and CodeGenConfiguration from an ini/.rvsln manifest without building
 pub fn load_asm_solution_from_ini(ini_file_path: &str) -> Result<(ASMSolution, CodeGenConfiguration), AsmError> {
-    ASMSolution::form_init_file(ini_file_path)
+    diagnostics::legacy(|| diagnostics::phase("manifest", || ASMSolution::form_init_file(ini_file_path)))
 }
 
 /// build asm solution into an explicit output file path
@@ -147,9 +165,22 @@ pub fn build_asm_solution_to_file(
     config: &mut CodeGenConfiguration,
     output_file_name: &str,
 ) -> Result<(), AsmError> {
+    diagnostics::legacy(|| build_asm_solution_to_file_inner(asm_solution, config, output_file_name))
+}
+
+pub fn build_asm_solution_to_file_with_report(
+    solution: &ASMSolution, config: &mut CodeGenConfiguration, output: &str, options: &ReportOptions,
+) -> BuildOutcome<()> {
+    diagnostics::with_report(options, || build_asm_solution_to_file(solution, config, output))
+}
+
+fn build_asm_solution_to_file_inner(
+    asm_solution: &ASMSolution, config: &mut CodeGenConfiguration, output_file_name: &str,
+) -> Result<(), AsmError> {
+    diagnostics::metadata(config, Some(output_file_name));
     if asm_solution.has_multiple_source_files() {
         let input = asm_solution.get_combined_source();
-        let mut ast = parse_asm(&input, config)?;
+        let mut ast = diagnostics::with_sources(&asm_solution.source_units(), &input, || parse_asm(&input, config))?;
         ast.second_round(config)?;
         ast.third_round()?;
         ast.link_to_bin(output_file_name, config)?;
@@ -171,6 +202,14 @@ pub fn build_asm_solution(asm_solution:&ASMSolution, config:&mut CodeGenConfigur
 /// If the input file is a single assembly source file, it will be built directly.
 /// If the input file is an ini file, it will be used to build an ASMSolution.
 pub fn build(file_path:&str) -> Result<(), AsmError> {
+    diagnostics::legacy(|| build_inner(file_path))
+}
+
+pub fn build_with_report(file_path: &str, options: &ReportOptions) -> BuildOutcome<()> {
+    diagnostics::with_report(options, || build(file_path))
+}
+
+fn build_inner(file_path:&str) -> Result<(), AsmError> {
     let exe_extension = "elf";
     let extension = get_file_extension(file_path);
     match extension {
@@ -191,18 +230,99 @@ pub fn build(file_path:&str) -> Result<(), AsmError> {
 
 /// build asm directly from an ini file. The ini drives both ASMSolution and CodeGenConfiguration.
 pub fn build_asm_solution_from_ini(ini_file_path:&str) -> Result<(), AsmError> {
-    let (solution, mut config) = ASMSolution::form_init_file(ini_file_path)?;
-    build_asm_solution(&solution, &mut config)
+    diagnostics::legacy(|| {
+        let (solution, mut config) = load_asm_solution_from_ini(ini_file_path)?;
+        build_asm_solution(&solution, &mut config)
+    })
 }
 
 /// build asm from ini and write resulting elf to a requested output file name (or manifest default if empty).
 pub fn build_asm_from_ini(ini_file_path:&str, output_file_name:&str) -> Result<(), AsmError> {
-    let (solution, mut config) = ASMSolution::form_init_file(ini_file_path)?;
-    if output_file_name.is_empty() {
-        build_asm_solution(&solution, &mut config)
-    } else {
-        build_asm_solution_to_file(&solution, &mut config, output_file_name)
+    diagnostics::legacy(|| {
+        let (solution, mut config) = load_asm_solution_from_ini(ini_file_path)?;
+        if output_file_name.is_empty() {
+            build_asm_solution(&solution, &mut config)
+        } else {
+            build_asm_solution_to_file(&solution, &mut config, output_file_name)
+        }
+    })
+}
+
+pub fn build_asm_from_ini_with_report(path: &str, output: &str, options: &ReportOptions) -> BuildOutcome<()> {
+    diagnostics::with_report(options, || build_asm_from_ini(path, output))
+}
+
+fn merge_companion(
+    file: &str, input: &mut String, program: &mut AsmProgram, config: &mut CodeGenConfiguration,
+    convert: impl FnOnce(&mut CodeGenConfiguration, &str) -> Result<String, AsmError>,
+) -> Result<(), AsmError> {
+    let original = diagnostics::read_source(file)?;
+    diagnostics::with_source(file, &original, None, || diagnostics::phase("companion", || {
+        let origin = diagnostics::source_span(&original, 0, original.len())?;
+        let data = convert(config, &original).map_err(|error| {
+            diagnostics::note_failure("ASM_COMPANION", "companion conversion failed", origin.clone(), Some(error.get_error_message()));
+            error
+        })?;
+        if !data.is_empty() {
+            let mut part = diagnostics::with_source(&format!("{file} [generated]"), &data, origin, || parse_asm(&data, config))?;
+            program.merge(&mut part);
+            input.push_str("\r\n\r\n");
+            input.push_str(&data);
+        }
+        Ok(())
+    }))
+}
+
+fn optional_companion(path: &std::path::Path, directory: bool) -> Result<bool, AsmError> {
+    if let Some(context) = core_utils::diagnostics::current_context() {
+        context.redact_path(&path.to_string_lossy());
     }
+    match std::fs::metadata(path) {
+        Ok(metadata) if (directory && metadata.is_dir()) || (!directory && metadata.is_file()) => Ok(true),
+        Ok(_) => {
+            let expected = if directory { "directory" } else { "file" };
+            let message = format!("companion path must be a {expected}");
+            diagnostics::note_failure("ASM_COMPANION", &message, None, Some(format!("{} is not a {expected}", path.display())));
+            Err(AsmError::GeneralError((file!(), line!()).into(), format!("{message}: {}", path.display())))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(diagnostics::io_error("inspect companion", &path.to_string_lossy(), error)),
+    }
+}
+
+fn companion_state(file_path: &str) -> Result<(Option<String>, bool), AsmError> {
+    diagnostics::phase("discover_companions", || {
+        let Some((folder, name)) = get_additional_file_and_folder(file_path) else {
+            return Ok((None, false));
+        };
+        let file = std::path::Path::new(file_path).with_file_name(name);
+        let file_exists = optional_companion(&file, false)?;
+        let folder: std::path::PathBuf = std::path::Path::new(&folder).components().collect();
+        let folder_exists = optional_companion(&folder, true)?;
+        Ok((file_exists.then(|| file.to_string_lossy().to_string()), folder_exists))
+    })
+}
+
+fn companion_files(folder: &str, extension: &str) -> Result<Vec<String>, AsmError> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(diagnostics::io_error("read companion directory", folder, error)),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| diagnostics::io_error("read companion directory entry", folder, error))?;
+        let path = entry.path();
+        if path.extension().is_some_and(|value| value == extension.trim_start_matches('.')) {
+            let metadata = path.metadata().map_err(|error| diagnostics::io_error("inspect companion entry", &path.to_string_lossy(), error))?;
+            if metadata.is_file() {
+                let name = path.to_str().ok_or_else(|| diagnostics::io_error("read companion path", &path.to_string_lossy(),
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "companion path is not UTF-8")))?;
+                files.push(name.to_string());
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// Merge all JSON files in the additional folder for the given file path into the input string and part0 AsmProgram.
@@ -210,13 +330,12 @@ pub fn build_asm_from_ini(ini_file_path:&str, output_file_name:&str) -> Result<(
 /// Returns an AsmError if any JSON file cannot be parsed.
 fn merge_json_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
     let folder = get_additional_file_and_folder(file_path).unwrap().0;
-    let files = get_files_in_folder(&folder, ASM_JSON_FILE_EXTENSION);
+    let files = companion_files(&folder, ASM_JSON_FILE_EXTENSION)?;
     for file in files {
-        let data = json_file_to_asm_data_code(&file)
-            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("json file to asm code wrong")))?;
-        input.push_str(& format!("{input}\r\n\r\n{data}"));
-        let mut part1 = parse_asm(&data, config)?;
-        part0.merge(&mut part1);
+        merge_companion(&file, input, part0, config, |_, _| {
+            json_file_to_asm_data_code(&file)
+                .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("JSON companion: {error:?}")))
+        })?;
     }
 
     Ok(())
@@ -227,13 +346,12 @@ fn merge_json_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, 
 /// Returns an AsmError if any INI file cannot be parsed.
 fn merge_ini_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
     let folder = get_additional_file_and_folder(file_path).unwrap().0;
-    let files = get_files_in_folder(&folder, ASM_INI_FILE_EXTENSION);
+    let files = companion_files(&folder, ASM_INI_FILE_EXTENSION)?;
     for file in files {
-        let data = ini_file_to_asm_data_code(&file)
-            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("ini file to asm code wrong")))?;
-        input.push_str(& format!("{input}\r\n\r\n{data}"));
-        let mut part1 = parse_asm(&data, config)?;
-        part0.merge(&mut part1);
+        merge_companion(&file, input, part0, config, |_, _| {
+            ini_file_to_asm_data_code(&file)
+                .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("INI companion: {error:?}")))
+        })?;
     }
 
     Ok(())
@@ -244,13 +362,12 @@ fn merge_ini_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, c
 /// Returns an AsmError if any Markdown file cannot be read or parsed.
 fn merge_markdown_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
     let folder = get_additional_file_and_folder(file_path).unwrap().0;
-    let files = get_files_in_folder(&folder, ASM_MARKDOWN_FILE_EXTENSION);
+    let files = companion_files(&folder, ASM_MARKDOWN_FILE_EXTENSION)?;
     for file in files.iter() {
-        let data = read_data_md(file, false)
-                .map_err(|x| AsmError::GeneralError((file!(), line!()).into(), format!("cannot read data md file {file}: {x:?}")))?;
-        input.push_str(& format!("{input}\r\n\r\n{data}"));
-        let mut part1 = parse_asm(&data, config)?;
-        part0.merge(&mut part1);
+        merge_companion(file, input, part0, config, |_, _| {
+            read_data_md(file, false)
+                .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Markdown companion: {error:?}")))
+        })?;
     }
 
     Ok(())
@@ -258,15 +375,18 @@ fn merge_markdown_files(file_path:&str, input: &mut String, part0: &mut AsmProgr
 
 fn merge_csv_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
     let folder = get_additional_file_and_folder(file_path).unwrap().0;
-    let files = get_files_in_folder(&folder, ASM_CSV_FILE_EXTENSION);
+    let files = companion_files(&folder, ASM_CSV_FILE_EXTENSION)?;
     for file in files.iter() {
+        merge_companion(file, input, part0, config, |config, _| {
         let csv_file = parse_csv_file(file)
                 .map_err(|x| AsmError::GeneralError((file!(), line!()).into(), format!("cannot parse csv file {file}: {x:?}")))?;
         
         let mut data : CSVData = (get_file_name_without_extension(file).unwrap(), csv_file).into();
         let project_folder = get_file_containing_folder(file_path);
         if let Some(action) = config.find_file_action(project_folder.as_deref(), &file) {
-            assert!(action.get_action().len() == 1);
+            if action.get_action().len() != 1 {
+                return Err(AsmError::GeneralError((file!(), line!()).into(), format!("CSV companion '{file}' requires exactly one file action")));
+            }
 
             if let Some(compile_action) = action.get_action()
                                                             .get(0)
@@ -275,11 +395,12 @@ fn merge_csv_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, c
         
                 let code = data.to_asm()
                             .map_err(|s| AsmError::GeneralError((file!(), line!()).into(), s) )?;
-                input.push_str(& format!("{input}\r\n\r\n{code}"));
-                let mut part1 = parse_asm(&code, config)?;
-                part0.merge(&mut part1);
+                return Ok(code);
             }            
         }
+        warn_string(format!("CSV companion '{file}' has no CSV file action; no data generated"));
+        Ok(String::new())
+        })?;
     }
 
     Ok(())
@@ -288,28 +409,31 @@ fn merge_csv_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, c
 /// build the asm file to get output file, file_path is the input file, output_file_name is the output file name
 /// for general build, please use [`build_asm_solution`] instead, which will handle data file and data folder automatically
 pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
-    //check if has md data file or data folder
-    let is_data_md_file_exist = if let Some((folder, file)) = get_additional_file_and_folder(file_path) {
-            let containing_folder = get_file_containing_folder(file_path).unwrap();
-            let data_file_exists = path_file_exists(&containing_folder, &file);
-            let folder_exists = folder_exists(&folder);
-            data_file_exists || folder_exists
-        }
-        else {
-            false
-        };
+    diagnostics::legacy(|| build_asm_inner(file_path, output_file_name, config))
+}
 
-    let mut ast = if is_data_md_file_exist {
-        let mut input = String::default();
+pub fn build_asm_with_report(
+    file_path: &str, output: &str, config: &mut CodeGenConfiguration, options: &ReportOptions,
+) -> BuildOutcome<()> {
+    diagnostics::with_report(options, || build_asm(file_path, output, config))
+}
+
+fn build_asm_inner(file_path:&str, output_file_name:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
+    diagnostics::metadata(config, Some(output_file_name));
+    let source = diagnostics::read_source(file_path)?;
+    let (data_file, data_folder_exists) = companion_state(file_path)?;
+
+    let mut ast = if data_file.is_some() || data_folder_exists {
+        let mut input = source.clone();
 
         //merge the .md file
-        let mut part0 = parse_asm(&read_file_to_string(file_path), config)?;
+        let mut part0 = diagnostics::with_source(file_path, &source, None, || parse_asm(&source, config))?;
 
-        if let Ok(data) = read_data_md(file_path, true) {
-            input = format!("{}\r\n\r\n{}", read_file_to_string(file_path), data);
-            
-            let mut part1 = parse_asm(&data, config)?;
-            part0.merge(&mut part1);
+        if let Some(file) = data_file {
+            merge_companion(&file, &mut input, &mut part0, config, |_, _| {
+                read_data_md(&file, false)
+                    .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Markdown companion: {error:?}")))
+            })?;
         }
 
         //merge markdown files in the data folder (date template will be handle later)
@@ -327,76 +451,68 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
         // merge mermaid (1)state diagram and (2) diagram packet files 
         // as type template in the data folder
         let folder = get_additional_file_and_folder(file_path).unwrap().0;
-        let files = get_files_in_folder(&folder, ASM_MERMAID_FILE_EXTENSION);
+        let files = companion_files(&folder, ASM_MERMAID_FILE_EXTENSION)?;
         let project_folder = get_file_containing_folder(file_path);
         for file in files {
+            merge_companion(&file, &mut input, &mut part0, config, |config, file_content| {
             if let Some(file_action) = config.find_file_action(project_folder.as_deref(), &file) {
                 let actions = file_action.get_action().as_slice();
                 match actions {
                     [CompileFileAction::TreeArray] => {
                         // parse flowchart from file
                         let flowchart = parse_flowchart_from_path(&file)
-                            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to parse flowchart from file")))?;
+                            .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to parse flowchart: {error:?}")))?;
                         let flow_asm = FlowchartAsm::from_flowchart(&flowchart)
-                            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to convert flowchart to flowchartAsm")))?;
-                        let asm_code = flow_asm.to_asm_data_section_code(& config.into())?;
-                        let mut part1 = parse_asm(&asm_code, config)?;
-                        part0.merge(&mut part1);
+                            .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to convert flowchart: {error:?}")))?;
+                        flow_asm.to_asm_data_section_code(& config.into())
                     }
                     _ => {
-                        return Err(AsmError::GeneralError((file!(), line!()).into(), 
-                            format!("Unsupported file action for file: {file_action:?}")));
+                        Err(AsmError::GeneralError((file!(), line!()).into(),
+                            format!("Unsupported file action for file: {file_action:?}")))
                     }
                 }
             }
             else {
-                let file_content = read_file_content(&file)
-                                            .map_err(|_| AsmError::IOError)?;
-                if let Ok(state) = parse_state_graph(&file_content) {
-                    let data = from_state1_to_asm(&state)?;
-                    let mut part1 = parse_asm(&data, config)?;
-                    part0.merge(&mut part1);
-                }
-                else if parser_lib::mermaid_packet::parse_str(&file_content).is_ok() {
-                    let data = generate_equ_statements_from_packet(&file)
-                        .map_err(|e| AsmError::GeneralError((file!(), line!()).into(), format!("packet file to asm code wrong: {e:?}")))?;
-                    let data_str = format!(".data\r\n{}", data.join("\r\n"));
-                    input = format!("{input}\r\n\r\n{}", data_str);
-                    let mut part1 = parse_asm(&data_str, config)?;
-                    part0.merge(&mut part1);
+                match parse_state_graph(file_content) {
+                    Ok(state) => from_state1_to_asm(&state),
+                    Err(state_error) => {
+                        match parser_lib::mermaid_packet::parse_str(file_content) {
+                            Ok(_) => generate_equ_statements_from_packet(&file)
+                                .map(|data| format!(".data\r\n{}", data.join("\r\n")))
+                                .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Packet companion: {error:?}"))),
+                            Err(packet_error) => Err(AsmError::GeneralError((file!(), line!()).into(),
+                                format!("Unsupported Mermaid companion; state: {state_error:?}; packet: {packet_error:?}"))),
+                        }
+                    }
                 }
             }
+            })?;
         }
 
         // merge mkd file in the data folder as type template
         let folder = get_additional_file_and_folder(file_path).unwrap().0;
-        let files = get_files_in_folder(&folder, ASM_MARKDOWN_FILE_EXTENSION2);
+        let files = companion_files(&folder, ASM_MARKDOWN_FILE_EXTENSION2)?;
         for file in files {
+            merge_companion(&file, &mut input, &mut part0, config, |_, _| {
             let md_file = load_md_file(&file)
                                     .map_err(|x| AsmError::GeneralError((file!(), line!()).into(), format!("{x:?}")))?;
             let tables = md_file.get_tables();
+            let mut parts = Vec::new();
             for table in tables {
                 let data = get_equ_asm_statements_from_md_table(&table, &md_file, MDTableOffsetOrder::RowFirst)
-                                                .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("mkd file to asm code wrong")))?;
-                let data_str = format!(".data\r\n{}", data.join("\r\n"));
-                input = format!("{input}\r\n\r\n{}", data_str);
-                let mut part1 = parse_asm(&data_str, config)?;
-                part0.merge(&mut part1);
+                    .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Markdown layout companion: {error:?}")))?;
+                parts.push(format!(".data\r\n{}", data.join("\r\n")));
             }
+            Ok(parts.join("\r\n"))
+            })?;
         }
 
-        let temp_path = std::path::Path::new(output_file_name)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("temp.s");
-        super::write_to_file(&temp_path.to_string_lossy(), &input)?;
+        diagnostics::artifact("expanded.s", || input.into_bytes());
 
         part0
     }
     else {
-            let input = read_file_to_string(file_path);
-            parse_asm(input.as_str(), config)?
+            diagnostics::with_source(file_path, &source, None, || parse_asm(&source, config))?
     };
 
     ast.second_round(config)?;
@@ -589,7 +705,15 @@ pub fn build_asm_snippet(input:&str, parameters:&BuildSnippetParameters) -> Resu
     build_asm_snippet_with_compact(input, parameters, unsafe { super::OPTIMIZE_TO_COMPACT_CODE })
 }
 
+pub fn build_asm_snippet_with_report(input: &str, parameters: &BuildSnippetParameters, options: &ReportOptions) -> BuildOutcome<Vec<u8>> {
+    diagnostics::with_report(options, || build_asm_snippet(input, parameters))
+}
+
 pub (crate) fn build_asm_snippet_with_compact(input:&str, parameters:&BuildSnippetParameters, optimize_compact:bool) -> Result<Vec<u8>, AsmError> {
+    diagnostics::legacy(|| build_asm_snippet_inner(input, parameters, optimize_compact))
+}
+
+fn build_asm_snippet_inner(input:&str, parameters:&BuildSnippetParameters, optimize_compact:bool) -> Result<Vec<u8>, AsmError> {
     debug_str("Build asm snippet...");
     debug_string(format!("Parameters: {:?}", parameters));
     let mut config = CodeGenConfiguration::default();

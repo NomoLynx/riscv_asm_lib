@@ -92,6 +92,7 @@ pub struct ASMSolution {
     main_file: FileObject, // FileObject is a struct that contains the file path and the file content
     main_file_path: Option<String>,
     source_files: Vec<FileObject>,
+    source_file_paths: HashMap<String, String>,
     data_file: Option<FileObject>,
     folder_name: HashMap<String, Vec<FileObject>>,
     output_folder: Option<String>,
@@ -139,6 +140,18 @@ impl ASMSolution {
             combined.push_str(file.get_content());
         }
         combined
+    }
+
+    pub(crate) fn source_units(&self) -> Vec<(String, &str)> {
+        self.source_files.iter().enumerate().map(|(index, file)| {
+            let key = format!("{}.{}", file.get_file_name(), file.get_file_extension());
+            let path = if index == 0 {
+                self.get_main_file_name()
+            } else {
+                self.source_file_paths.get(&key).cloned().unwrap_or(key)
+            };
+            (path, file.get_content())
+        }).collect()
     }
 
     /// Returns `true` if the solution contains more than one source (.s) file, 
@@ -356,6 +369,19 @@ impl ASMSolution {
     pub fn form_init_file(
         ini_file_path: &str,
     ) -> Result<(ASMSolution, CodeGenConfiguration), AsmError> {
+        super::diagnostics::legacy(|| {
+            let input = super::diagnostics::read_source(ini_file_path)?;
+            super::diagnostics::with_source(ini_file_path, &input, None, || {
+                let result = Self::form_init_file_inner(ini_file_path);
+                if result.is_err() {
+                    super::diagnostics::note_container_source(super::diagnostics::source_span(&input, 0, input.len())?);
+                }
+                result
+            })
+        })
+    }
+
+    fn form_init_file_inner(ini_file_path: &str) -> Result<(ASMSolution, CodeGenConfiguration), AsmError> {
         let ini = parse_ini_from_file(ini_file_path).map_err(|e| {
             AsmError::GeneralError(
                 (file!(), line!()).into(),
@@ -396,12 +422,7 @@ impl ASMSolution {
             })
             .unwrap_or_default();
 
-        let main_content = std::fs::read_to_string(&main_file_path).map_err(|e| {
-            AsmError::GeneralError(
-                (file!(), line!()).into(),
-                format!("failed to read main asm file '{main_file_path}': {e}"),
-            )
-        })?;
+        let main_content = super::diagnostics::read_source(&main_file_path)?;
 
         let main_stem = get_file_name_without_extension(&main_file_path)
             .unwrap_or("main".to_string())
@@ -422,12 +443,7 @@ impl ASMSolution {
                 continue;
             }
 
-            let content = std::fs::read_to_string(&item).map_err(|e| {
-                AsmError::GeneralError(
-                    (file!(), line!()).into(),
-                    format!("failed to read source file '{item}': {e}"),
-                )
-            })?;
+            let content = super::diagnostics::read_source(&item)?;
 
             let file_stem = get_file_name_without_extension(&item)
                 .unwrap_or("source".to_string())
@@ -439,6 +455,7 @@ impl ASMSolution {
                 .to_string();
 
             solution.add_source_file(FileObject::new(&file_stem, &ext, &content));
+            solution.source_file_paths.insert(format!("{file_stem}.{ext}"), item);
         }
 
         // get file actions for the solution

@@ -15,7 +15,11 @@ pub fn from_pair_template<T>(pair:&Pair<Rule>, rule:Rule, config:&mut CodeGenCon
     if pair.as_rule() == rule {
         let inner = pair.to_owned().into_inner();
         let rules : Vec<(Rule, Pair<Rule>)> = inner.map(|x| (x.as_rule(), x)).collect();
-        f(rules, config)
+        let result = f(rules, config);
+        if result.is_err() {
+            super::diagnostics::note_source(super::diagnostics::pair_span(pair)?);
+        }
+        result
     }
     else {
         let err = format!("expected rule = {:?} which cannot match {:#?} so cannot continue in from_pair_template", rule, pair);
@@ -126,11 +130,20 @@ pub (crate) type OffsetInSection = usize;
 pub struct SectionItem2 {
     offset : OffsetInSection,
     item : SectionItem, 
+    source: Option<core_utils::diagnostics::SourceSpan>,
 }
 
 impl SectionItem2 {
     pub fn new(offset:OffsetInSection, item:SectionItem) -> Self {
-        Self { offset, item }
+        Self { offset, item, source: None }
+    }
+
+    pub fn get_source(&self) -> Option<&core_utils::diagnostics::SourceSpan> {
+        self.source.as_ref()
+    }
+
+    pub(crate) fn set_source(&mut self, source: Option<core_utils::diagnostics::SourceSpan>) {
+        self.source = source;
     }
 
     pub fn is_label(&self) -> bool {
@@ -226,6 +239,16 @@ impl SectionItem2 {
     }
 
     pub fn set_inc(&mut self, inc:Instruction) {
+        super::diagnostics::transformation(self.source.clone(), "instruction_replace", || {
+            core_utils::diagnostics::json!({
+                "before_source_text": self.item.generate_code_string(),
+                "after_source_text": inc.generate_code_string(),
+                "before_opcode": self.item.get_inc().map(|old| old.get_instruction_name()),
+                "after_opcode": inc.get_instruction_name(),
+                "offset": self.offset,
+                "reason": "replacement selected by the active assembly pass",
+            })
+        });
         self.item = SectionItem::Instruction(inc)
     }
 

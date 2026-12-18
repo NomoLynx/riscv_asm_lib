@@ -40,11 +40,13 @@ impl Section {
                             {
                                 Ok(r0) => {
                                     for item in r0 {
-                                        let r1 = SectionItem2::new(0, item);
+                                        let mut r1 = SectionItem2::new(0, item);
+                                        r1.set_source(super::super::diagnostics::pair_span(n)?);
                                         items.push(r1)
                                     }
                                 }
                                 Err(e) => {
+                                    super::super::diagnostics::note_source(super::super::diagnostics::pair_span(n)?);
                                     error_string(format!("error when parsing {n:?}"));
                                     error_string(format!("Error = {e:?}"));
                                     return Err(e)

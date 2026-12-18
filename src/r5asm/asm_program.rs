@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use core_utils::filesystem::write_to_file;
 use parser_lib::common::pascal;
 use pest::iterators::Pair;
 
@@ -10,6 +9,7 @@ use crate::r5asm::code_option::option_operation::OptionOperation;
 
 use super::basic_instruction_extensions::BasicInstructionExtensions;
 use super::code_gen_config::CodeGenConfiguration;
+use super::diagnostics;
 use super::compact_inc::get_machine_code_from_compact_inc_with_zclsd;
 use super::directive::{Directive, DirectiveName};
 use super::dynamic_structure::ELFDynamicStructure;
@@ -165,6 +165,7 @@ impl AsmProgram {
                 SectionType::Data | SectionType::Readonlydata | SectionType::Bss => {
                     for item in section.get_all_items() {
                         if let SectionItem::Instruction(instruction) = item.get_item() {
+                            diagnostics::note_source(item.get_source().cloned());
                             return Err(AsmError::GeneralError(
                                 (file!(), line!()).into(),
                                 format!(
@@ -185,6 +186,7 @@ impl AsmProgram {
                             if directive.is_data_definition_directive()
                                 && !(option.has_zcmt_text_words() && directive.get_name() == &DirectiveName::Word)
                             {
+                                diagnostics::note_source(item.get_source().cloned());
                                 return Err(AsmError::GeneralError(
                                     (file!(), line!()).into(),
                                     format!(
@@ -196,6 +198,7 @@ impl AsmProgram {
                             }
 
                             if directive.is_extern() {
+                                diagnostics::note_source(item.get_source().cloned());
                                 return Err(AsmError::GeneralError(
                                     (file!(), line!()).into(),
                                     format!("extern is not allowed in {} section", 
@@ -227,6 +230,7 @@ impl AsmProgram {
                                         exts.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>().join(", ")
                                     };
                                     let err_msg = format!("{inc} requires '{exts_str}' but current extensions are '{current_extset}'", );
+                                    diagnostics::note_source(inc2.get_source().cloned());
                                     return Err(AsmError::GeneralError((file!(), line!()).into(), 
                                         err_msg));
                                 }
@@ -372,6 +376,10 @@ impl AsmProgram {
     }
 
     pub (crate) fn second_round_with_compact(&mut self, config:&mut CodeGenConfiguration, optimize_compact:bool) -> Result<(), AsmError> {
+        diagnostics::phase("expand_relax", || self.second_round_inner(config, optimize_compact))
+    }
+
+    fn second_round_inner(&mut self, config:&mut CodeGenConfiguration, optimize_compact:bool) -> Result<(), AsmError> {
         if config.get_linker_config().get_enable_htif() {
             self.validate_htif_compatibility(config)?;
             self.ensure_htif_data_symbols()?;
@@ -516,14 +524,19 @@ impl AsmProgram {
             section.update_item_offset()?;
 
             // Iteratively relax any jal whose displacement crossed ±1 MiB after earlier jal expansions, then finalize displacements.
+            let mut relaxation_iteration = 0usize;
             while !resolved_label_branches.is_empty() {
+                relaxation_iteration += 1;
+                core_utils::diagnostics::event(core_utils::diagnostics::EventKind::Transformation, "relaxation iteration", || {
+                    core_utils::diagnostics::json!({ "iteration": relaxation_iteration, "tracked_branches": resolved_label_branches.len() })
+                });
                 let stabilized_labels = section.generate_label_and_offset();
                 let mut to_relax: Vec<(usize, String)> = Vec::new();
                 {
                     let all_items = section.get_all_items();
                     for &(idx, ref lbl) in &resolved_label_branches {
                         let current_offset = all_items[idx].get_offset();
-                        if let Some(target_offset) = stabilized_labels.get_single_label_offset(lbl, Some(current_offset)) {
+                        if let Some(target_offset) = stabilized_labels.get_single_label_offset_checked(lbl, Some(current_offset))? {
                             let offset = target_offset as i64 - current_offset as i64;
                             if all_items[idx]
                                 .get_inc()
@@ -539,7 +552,7 @@ impl AsmProgram {
                     let all_items = section.get_all_items_mut();
                     for (idx, lbl) in resolved_label_branches {
                         let current_offset = all_items[idx].get_offset();
-                        if let Some(target_offset) = stabilized_labels.get_single_label_offset(&lbl, Some(current_offset)) {
+                        if let Some(target_offset) = stabilized_labels.get_single_label_offset_checked(&lbl, Some(current_offset))? {
                             let offset = target_offset as i64 - current_offset as i64;
                             if let Some(inc) = all_items[idx].get_inc_mut() {
                                 inc.set_imm_value(&offset.to_string());
@@ -594,6 +607,10 @@ impl AsmProgram {
 
     /// mainly for optimization
     pub (crate) fn third_round(&mut self) -> Result<(), AsmError> {
+        diagnostics::phase("optimize", || self.third_round_inner())
+    }
+
+    fn third_round_inner(&mut self) -> Result<(), AsmError> {
         if unsafe { !OPTIMIZE_CODE_GEN } {
             return Ok(())
         }
@@ -601,6 +618,7 @@ impl AsmProgram {
         for section in self.sections.iter_mut() {
             if section.get_section_type() == SectionType::Text {
                 for inc in section.get_all_items_mut() {
+                    let source = inc.get_source().cloned();
                     match inc.get_inc_mut() {
                         Some(n) => {
                             if !matches!(
@@ -615,6 +633,9 @@ impl AsmProgram {
                                 && n.get_op_code()? == OpCode::Addi
                                 && n.imm_to_u32()? == 0
                             {
+                                diagnostics::transformation(source, "elide_zero_addi", || {
+                                    core_utils::diagnostics::json!({ "source_text": n.generate_code_string(), "opcode": n.get_instruction_name(), "emitted_after": false })
+                                });
                                 n.set_is_generate(false)
                             }
                         }
@@ -702,6 +723,11 @@ impl AsmProgram {
     }
     /// replace equ value in instruction or directive
     fn get_inc_from_pseduo(item:&SectionItem2) -> Result<Vec<SectionItem2>, AsmError> {
+        diagnostics::at_source(item.get_source().cloned(), || Self::get_inc_from_pseudo_inner(item))
+            .map(|items| diagnostics::replacements(item, items, "pseudo_expansion"))
+    }
+
+    fn get_inc_from_pseudo_inner(item:&SectionItem2) -> Result<Vec<SectionItem2>, AsmError> {
         if !item.is_pseodu_inc() {
             return Err(AsmError::WrongType((file!(), line!()).into(), format!("Can only convert a non-pesuedo code. The current code is {item:?}")))
         }
@@ -729,6 +755,11 @@ impl AsmProgram {
     /// get offset in branch and jump instructions, 
     /// if the offset is not label, return empty vec which means current function does not process the instruction
     fn get_offset_in_jal(item:&SectionItem2, label_offset:&LabelOffsetTable) -> Result<Vec<SectionItem2>, AsmError> { 
+        diagnostics::at_source(item.get_source().cloned(), || Self::get_offset_in_jal_inner(item, label_offset))
+            .map(|items| diagnostics::replacements(item, items, "symbolic_branch_resolution"))
+    }
+
+    fn get_offset_in_jal_inner(item:&SectionItem2, label_offset:&LabelOffsetTable) -> Result<Vec<SectionItem2>, AsmError> {
         if !item.is_inc() {
             return Err(AsmError::WrongType((file!(), line!()).into(), format!("Can only convert an inc. The current code is {item:?}")))
         }
@@ -751,7 +782,7 @@ impl AsmProgram {
             "c.j" |
             "c.jal" => {
                 if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    if let Some(target_offset) = label_offset.get_single_label_offset(&label, Some(item.get_offset())) {
+                    if let Some(target_offset) = label_offset.get_single_label_offset_checked(&label, Some(item.get_offset()))? {
                         let offset = target_offset as i64 - current_offset as i64;
                         if name == "jal" && !Instruction::is_within_1m(offset) {
                             let rd = inc.get_r0().map(|r| r.as_str()).unwrap_or("x0");
@@ -804,6 +835,11 @@ impl AsmProgram {
     }
 
     fn get_inc_from_pseudoinc_call(item:&SectionItem2, label_offset:&LabelOffsetTable) -> Result<Vec<SectionItem2>, AsmError> {
+        diagnostics::at_source(item.get_source().cloned(), || Self::get_inc_from_pseudoinc_call_inner(item, label_offset))
+            .map(|items| diagnostics::replacements(item, items, "call_tail_lowering"))
+    }
+
+    fn get_inc_from_pseudoinc_call_inner(item:&SectionItem2, label_offset:&LabelOffsetTable) -> Result<Vec<SectionItem2>, AsmError> {
         if !item.is_pseodu_inc() {
             return Err(AsmError::WrongType((file!(), line!()).into(), format!("Can only convert a non-pesuedo code. The current code is {item:?}")))
         }
@@ -813,7 +849,7 @@ impl AsmProgram {
         match inc.name.to_lowercase().as_str() {
             "call" => {
                 if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    if let Some(target_offset) = label_offset.get_single_label_offset(&label, Some(current_offset)) {
+                    if let Some(target_offset) = label_offset.get_single_label_offset_checked(&label, Some(current_offset))? {
                         let offset = if target_offset > current_offset {
                             target_offset as i64 - current_offset as i64 - 4
                         } else {
@@ -927,6 +963,9 @@ impl AsmProgram {
             current_section_offset += section.get_section_length();
         }
 
+        core_utils::diagnostics::event(core_utils::diagnostics::EventKind::Layout, "section placed", || {
+            core_utils::diagnostics::json!({ "section": section_type.generate_code_string(), "address": offset, "bytes": length })
+        });
         length
     }
 
@@ -1008,16 +1047,24 @@ impl AsmProgram {
     /// this function is to generate binary and work as linker function
     pub (crate) fn link_to_bin(&mut self, file_path:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
         let data = self.generate_binary(config)?;
-
-        let err_msg = format!("cannot write to file {}", file_path);
-        std::fs::write(file_path, data)
-                .map_err(|_| { AsmError::GeneralError((file!(), line!()).into(), err_msg) })
+        let bytes = data.len();
+        diagnostics::phase("emit", || {
+            std::fs::write(file_path, data).map_err(|error| diagnostics::io_error("write ELF", file_path, error))
+        })?;
+        core_utils::diagnostics::event(core_utils::diagnostics::EventKind::Artifact, "ELF output written", || {
+            core_utils::diagnostics::json!({ "path": file_path, "bytes": bytes })
+        });
+        Ok(())
     }
 
     /// update the virtual address for all incs in the text section, 
     /// the virtual address is real value after consider label, register and external symbols
     /// this value is used to generate the final binary code
     pub (crate) fn update_label_virtual_address(&mut self, dynamic_structure:Option<&ELFDynamicStructure>) -> Result<(), AsmError> {
+        diagnostics::phase("resolve_symbols", || self.update_label_virtual_address_inner(dynamic_structure))
+    }
+
+    fn update_label_virtual_address_inner(&mut self, dynamic_structure:Option<&ELFDynamicStructure>) -> Result<(), AsmError> {
         let mut external_symbols = self.get_external_symbols();
 
         // update external symbol virtual address
@@ -1033,7 +1080,11 @@ impl AsmProgram {
         let sections = all_sections.iter_mut().filter(|x| x.get_section_type() == SectionType::Text);
         for section in sections {
             for inc in section.get_all_items_mut().iter_mut().filter(|x| x.is_inc()) {
-                let virtual_offset = inc.get_imm_value(&labels, &regs, &external_symbols)?; 
+                let source = inc.get_source().cloned();
+                let virtual_offset = diagnostics::at_source(source.clone(), || inc.get_imm_value(&labels, &regs, &external_symbols))?;
+                core_utils::diagnostics::event_with_source(core_utils::diagnostics::EventKind::Layout, "instruction address bound", source, || {
+                    core_utils::diagnostics::json!({ "offset": inc.get_offset(), "value": virtual_offset })
+                });
                 if let Some(instruction) = inc.get_inc_mut() {
                     instruction.set_virtual_address(virtual_offset);
                 }
@@ -1059,13 +1110,19 @@ impl AsmProgram {
         r
     }
 
+    pub(crate) fn external_symbol_source(&self, name: &str) -> Option<core_utils::diagnostics::SourceSpan> {
+        self.sections.iter().flat_map(|section| section.get_all_items()).find(|item| {
+            item.get_external_label().is_some_and(|label| label == name)
+        }).and_then(|item| item.get_source().cloned())
+    }
+
     /// write debug asm code to file text_section_debug.s
     /// this function is mainly for debug purpose
     fn generate_debug_asm_code(&self, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
         let labels = self.get_labels()?;
         let regs = Register::new();
 
-        if !config.get_generate_bin_and_code() {
+        if !diagnostics::artifacts_enabled() {
             return Ok(())
         } 
 
@@ -1107,7 +1164,7 @@ impl AsmProgram {
             code.push("\n\n".to_string());
             code.push(labels.to_markdown());
 
-            let _ = write_to_file("text_section_debug.s", & code.join("\r\n"));
+            diagnostics::artifact("text.s", || code.join("\r\n").into_bytes());
         }
 
         Ok(())
@@ -1234,11 +1291,11 @@ impl AsmProgram {
     /// return error when neither _start nor main is defined
     pub fn get_entry_address2(&self) -> Result<usize, AsmError> {
         let labels = self.get_labels()?;
-        if let Some(start) = labels.get("_start") {
+        if let Some(start) = labels.get_checked("_start")? {
             let entry_address = start.get_offset();
             output_string(format!("Entry label '_start' @ {entry_address} (0x{entry_address:X})"));
             Ok(entry_address)
-        } else if let Some(main) = labels.get("main") {
+        } else if let Some(main) = labels.get_checked("main")? {
             let entry_address = main.get_offset();
             output_string(format!("Entry label 'main' @ {entry_address} (0x{entry_address:X})"));
             Ok(entry_address)
@@ -1340,7 +1397,7 @@ impl AsmProgram {
             )?;
         }
 
-        elf_file.save_md_file("linker_debug.md").unwrap();
+        diagnostics::artifact("linker.md", || super::elf_file::traits::to_markdown_trait::ToMarkdown::to_markdown(&elf_file).into_bytes());
         Ok(elf_file)
     }
 
@@ -1425,7 +1482,7 @@ impl AsmProgram {
         section_structure.update();
         elf_file <<= &section_structure;
 
-        elf_file.save_md_file("linker_debug.md").unwrap();
+        diagnostics::artifact("linker.md", || super::elf_file::traits::to_markdown_trait::ToMarkdown::to_markdown(&elf_file).into_bytes());
         Ok(elf_file)
     }
 
@@ -1484,7 +1541,7 @@ impl AsmProgram {
         if self.need_dynamic_structure_with_config(config) {
             let mut dynamic_structure = ELFDynamicStructure::default();
             dynamic_structure.insert_required_libs_from_linker_config(config.get_linker_config());
-            dynamic_structure.insert_external_functions(self, config);
+            dynamic_structure.try_insert_external_functions(self, config)?;
             dynamic_structure.add_global_functions(self);
             dynamic_structure.create_hash_section();
             dynamic_structure.remove_unused_structures();
@@ -1509,13 +1566,13 @@ impl AsmProgram {
     fn generate_binary_with_dynamic_structure(&mut self, config:&mut CodeGenConfiguration) -> Result<Vec<u8>, AsmError> {
         let mut dynamic_structure = ELFDynamicStructure::default();
         dynamic_structure.insert_required_libs_from_linker_config(config.get_linker_config());
-        dynamic_structure.insert_external_functions(self, config);
+        dynamic_structure.try_insert_external_functions(self, config)?;
         dynamic_structure.add_global_functions(self);
         dynamic_structure.create_hash_section();
 
         dynamic_structure.remove_unused_structures();
 
-        let segment_headers = self.generate_dynamic_program_headers(config, &mut dynamic_structure)?;
+        let segment_headers = diagnostics::phase("layout_dynamic", || self.generate_dynamic_program_headers(config, &mut dynamic_structure))?;
         self.update_label_virtual_address(Some(&dynamic_structure))?;
         self.refresh_label_tables();
 
@@ -1523,37 +1580,41 @@ impl AsmProgram {
             dynamic_structure.update_global_function_symbol(&symbol_name, offset as u64, size);
         }
 
-        let code_bin = self.get_code_bin(*config.get_build_target())?;
+        let code_bin = diagnostics::phase("encode", || self.get_code_bin(*config.get_build_target()))?;
         self.generate_debug_asm_code(config)?;
 
         dynamic_structure.enrich_symbols(&segment_headers);
 
         let elf_file = self.generate_dynamic_elf(&mut dynamic_structure, code_bin, &segment_headers, config)?;
 
-        Ok(elf_file.to_bytes())
+        diagnostics::phase("serialize", || elf_file.try_to_bytes().map_err(|error| AsmError::GeneralError((file!(), line!()).into(), error)))
     }
 
     fn generate_binary_without_dynamic_structure(&mut self, config:&mut CodeGenConfiguration) -> Result<Vec<u8>, AsmError> {
-        let segment_headers = self.generate_program_headers(config)?;
+        let segment_headers = diagnostics::phase("layout_static", || self.generate_program_headers(config))?;
         self.update_label_virtual_address(None)?;
         self.refresh_label_tables();
 
-        let code_bin = self.get_code_bin(*config.get_build_target())?;
+        let code_bin = diagnostics::phase("encode", || self.get_code_bin(*config.get_build_target()))?;
         self.generate_debug_asm_code(config)?;
 
         let elf_file = self.generate_non_dynamic_elf(code_bin, &segment_headers, config)?;
         // debug_string(format!("No external symbol found, generate a non-dynamic elf file\r\n"));
 
-        if *config.get_build_target() == 4 {
+        diagnostics::phase("serialize", || if *config.get_build_target() == 4 {
             elf_file.to_bytes32().map_err(|error|
                 AsmError::GeneralError((file!(), line!()).into(), error))
         } else {
-            Ok(elf_file.to_bytes())
-        }
+            elf_file.try_to_bytes().map_err(|error| AsmError::GeneralError((file!(), line!()).into(), error))
+        })
     }
 
     /// this is the linker function and it generates the binary
     pub (crate) fn generate_binary(&mut self, config:&mut CodeGenConfiguration) -> Result<Vec<u8>, AsmError> {
+        diagnostics::phase("link", || self.generate_binary_inner(config))
+    }
+
+    fn generate_binary_inner(&mut self, config:&mut CodeGenConfiguration) -> Result<Vec<u8>, AsmError> {
         if config.get_linker_config().get_enable_htif() {
             self.validate_htif_compatibility(config)?;
             self.ensure_htif_data_symbols()?;
@@ -1713,6 +1774,16 @@ impl AsmProgram {
         labels: &LabelTable,
         build_target: u8,
         code_option: &CodeOption,
+    ) -> Result<Vec<MachineCode>, AsmError> {
+        let result = self.encode_item(item, regs, labels, build_target, code_option);
+        if result.is_err() {
+            diagnostics::note_source(item.get_source().cloned());
+        }
+        result
+    }
+
+    fn encode_item(
+        &self, item: &SectionItem2, regs: &Register, labels: &LabelTable, build_target: u8, code_option: &CodeOption,
     ) -> Result<Vec<MachineCode>, AsmError> {
         let inc = item.get_inc().unwrap();
         let inc_offset = item.get_offset();

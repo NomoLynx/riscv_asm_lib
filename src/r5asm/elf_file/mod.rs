@@ -76,8 +76,14 @@ pub (crate) fn bytes_to_ascii(bytes: &Vec<u8>) -> String {
 
 /// link the file in MD format
 pub fn link(file_name: &str, output_file_name: &str) -> Result<(), String>{
-    let loaded_md_file = ElfFile::from_markdown_file(file_name)?;
-    loaded_md_file.save(output_file_name)?;
-    output_string(format!("Linked file '{file_name}' saved to '{output_file_name}'"));
-    Ok(())
+    super::diagnostics::legacy(|| {
+        super::diagnostics::phase("elf_import", || {
+            let loaded_md_file = ElfFile::from_markdown_file(file_name)
+                .map_err(|error| super::asm_error::AsmError::GeneralError((file!(), line!()).into(), error))?;
+            loaded_md_file.save(output_file_name)
+                .map_err(|error| super::asm_error::AsmError::GeneralError((file!(), line!()).into(), error))?;
+            output_string(format!("Linked file '{file_name}' saved to '{output_file_name}'"));
+            Ok(())
+        })
+    }).map_err(|error| error.get_error_message())
 }

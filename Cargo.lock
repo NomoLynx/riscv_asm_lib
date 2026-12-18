@@ -95,6 +95,8 @@ dependencies = [
  "log",
  "log4rs",
  "rust_macro",
+ "serde",
+ "serde_json",
  "xml-rs",
 ]
 
