@@ -80,15 +80,10 @@ pub (self) fn reverse_string(input:&str) -> String {
 }
 
 pub (self) fn write_to_file(path:&str, data:&str) -> Result<(), AsmError> {
-    let mut file = match File::create(path) {
-        Err(_why) => return Err(AsmError::IOError),
-        Ok(file) => file,
-    };
-
-    match file.write_all(data.as_bytes()) {
-        Err(_why) => Err(AsmError::IOError),
-        Ok(_) => Ok(()),
-    }
+    let mut file = File::create(path)
+        .map_err(|error| AsmError::io_error("create file", path, error))?;
+    file.write_all(data.as_bytes())
+        .map_err(|error| AsmError::io_error("write file", path, error))
 }
 
 pub (crate) fn round_to_usize(v:usize, round_to:usize) -> usize {

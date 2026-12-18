@@ -132,6 +132,28 @@ Relative paths are resolved from the INI file location, which makes it easy to a
 
 When `is_build_lib = false`, output naming follows the executable flow (`<main>.elf`). When `is_build_lib = true`, the library emits a shared-object style result (`<main>.so`).
 
+### Compilation reporting and checked writes
+
+`build_asm_with_reporter`, `build_asm_solution_with_reporter`, and
+`build_asm_solution_to_file_with_reporter` accept the original arguments followed
+by `&core_utils::diagnostics::Reporter`. Existing entrypoints remain usable.
+Events distinguish `asm.read`, `asm.parse`, `asm.rounds.second`,
+`asm.rounds.third`, and `asm.link`, including failed stages. Errors retain input
+and output paths and available underlying causes; the owning frontend publishes
+the diagnostic once and finishes its `CompilationSession`.
+
+Use `ASMSolution::try_save_to_disk(&mut self, path: &str) -> Result<(), AsmError>`
+for checked source/data writes with unchanged paths and serialization.
+`save_to_disk` retains its original `()` signature and panic-on-failure behavior.
+When a reporter is entered, checked saves emit `asm.write_solution` stage
+events. Merged-source debug snapshots are opt-in through
+`ReportingOptions::trace`, as do linker Markdown snapshots; the no-reporter
+build retains its legacy `temp.s` and `linker_debug.md` output. Explicitly
+requested assembly listings also propagate write failures.
+`AsmError::is_io_error()` classifies legacy and contextual I/O failures;
+`io_context()` returns optional `(operation, path, cause)` strings. Build wrappers
+preserve that typed context instead of flattening I/O failures into general errors.
+
 ---
 
 ## Markdown and structured data sections
