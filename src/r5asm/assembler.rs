@@ -288,6 +288,23 @@ fn merge_csv_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, c
 /// build the asm file to get output file, file_path is the input file, output_file_name is the output file name
 /// for general build, please use [`build_asm_solution`] instead, which will handle data file and data folder automatically
 pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
+    let mut ast = load_asm_source_inner(file_path, Some(output_file_name), config)?;
+    build_asm_program(&mut ast, output_file_name, config)
+}
+
+/// Assemble and link a source program after all translation units have been combined.
+pub fn build_asm_program(ast: &mut AsmProgram, output_file_name: &str, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
+    ast.second_round(config)?;
+    ast.third_round()?;
+    ast.link_to_bin(output_file_name, config)
+}
+
+/// Load a source and its real companion files without assigning final addresses.
+pub fn load_asm_source(file_path: &str, config: &mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
+    load_asm_source_inner(file_path, None, config)
+}
+
+fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config: &mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
     //check if has md data file or data folder
     let is_data_md_file_exist = if let Some((folder, file)) = get_additional_file_and_folder(file_path) {
             let containing_folder = get_file_containing_folder(file_path).unwrap();
@@ -299,7 +316,7 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
             false
         };
 
-    let mut ast = if is_data_md_file_exist {
+    let ast = if is_data_md_file_exist {
         let mut input = String::default();
 
         //merge the .md file
@@ -385,12 +402,14 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
             }
         }
 
-        let temp_path = std::path::Path::new(output_file_name)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("temp.s");
-        super::write_to_file(&temp_path.to_string_lossy(), &input)?;
+        if let Some(output_file_name) = output_file_name {
+            let temp_path = std::path::Path::new(output_file_name)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("temp.s");
+            super::write_to_file(&temp_path.to_string_lossy(), &input)?;
+        }
 
         part0
     }
@@ -399,9 +418,7 @@ pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfi
             parse_asm(input.as_str(), config)?
     };
 
-    ast.second_round(config)?;
-    ast.third_round()?;
-    ast.link_to_bin(output_file_name, config)
+    Ok(ast)
 }
 
 /// build asm snippet from input string, it will parse the input and generate binary code

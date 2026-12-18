@@ -1,0 +1,327 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::elf_file::ElfFile;
+use super::object_file::{
+    NativeObject, NativeRelocation, NativeSectionKind, NativeSymbolDefinition,
+};
+
+pub(crate) fn align(value: u64, alignment: u64) -> Result<u64, String> {
+    if !alignment.is_power_of_two() {
+        return Err("Object link: alignment must be a nonzero power of two".to_string());
+    }
+    value.checked_add(alignment - 1).map(|value| value & !(alignment - 1))
+        .ok_or_else(|| "Object link: address overflow".to_string())
+}
+
+pub(crate) fn grow_zeroed(bytes: &mut Vec<u8>, size: u64) -> Result<(), String> {
+    let size = usize::try_from(size).map_err(|_| "Object link: section exceeds the host address space")?;
+    if size < bytes.len() { return Err("Object link: section size shrank unexpectedly".to_string()); }
+    bytes.try_reserve(size - bytes.len()).map_err(|error| format!("Object link: cannot allocate section: {error}"))?;
+    bytes.resize(size, 0);
+    Ok(())
+}
+
+pub(crate) fn defined_globals(objects: &[NativeObject]) -> Result<BTreeMap<String, (usize, usize)>, String> {
+    let mut globals: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for (object_index, object) in objects.iter().enumerate() {
+        for (symbol_index, symbol) in object.symbols.iter().enumerate() {
+            if symbol.local || symbol.name.is_empty() || symbol.definition == NativeSymbolDefinition::Undefined {
+                continue;
+            }
+            if let Some(&(previous_object, previous_symbol)) = globals.get(&symbol.name) {
+                let previous = &objects[previous_object].symbols[previous_symbol];
+                if !symbol.weak && !previous.weak {
+                    return Err(format!("Object link: multiple definitions of '{}'", symbol.name));
+                }
+                if !symbol.weak {
+                    globals.insert(symbol.name.clone(), (object_index, symbol_index));
+                }
+            } else {
+                globals.insert(symbol.name.clone(), (object_index, symbol_index));
+            }
+        }
+    }
+    Ok(globals)
+}
+
+pub(crate) fn unresolved_globals(objects: &[NativeObject]) -> Result<HashSet<String>, String> {
+    let globals = defined_globals(objects)?;
+    let mut unresolved = HashSet::new();
+    for object in objects {
+        for relocation in &object.relocations {
+            let symbol = object.symbols.get(relocation.symbol)
+                .ok_or("Object link: relocation has an invalid symbol index")?;
+            if !symbol.local && !symbol.weak && symbol.definition == NativeSymbolDefinition::Undefined
+                && !globals.contains_key(&symbol.name)
+            {
+                unresolved.insert(symbol.name.clone());
+            }
+        }
+    }
+    Ok(unresolved)
+}
+
+pub(crate) const C_ENTRY_CALL_OFFSET: usize = 24;
+
+pub(crate) fn c_entry_stub() -> Vec<u8> {
+    // The existing C backend uses caller-owned fp and stack argument homes.
+    // Keep Linux's argc/argv above the new frame, and supply both register and stack inputs.
+    [0x00013503u32, 0x00810593, 0x00010413, 0xff010113, 0x00a13423, 0x00b13023,
+        0x00000097, 0x000080e7, 0x05d00893, 0x00000073]
+        .into_iter().flat_map(u32::to_le_bytes).collect()
+}
+
+pub(crate) struct ObjectLayout {
+    pub groups: [Vec<u8>; 3],
+    pub locations: Vec<Vec<(usize, u64)>>,
+    pub bases: [u64; 3],
+    alignments: [u64; 3],
+}
+
+impl ObjectLayout {
+    pub fn new(objects: &[NativeObject], prefix: &[u8], text_base: u64) -> Result<Self, String> {
+        let mut layout = Self {
+            groups: [prefix.to_vec(), Vec::new(), Vec::new()],
+            locations: Vec::new(), bases: [0; 3], alignments: [16; 3],
+        };
+        for object in objects {
+            let mut locations = Vec::new();
+            for section in &object.sections {
+                let group = match section.kind {
+                    NativeSectionKind::Text => 0,
+                    NativeSectionKind::ReadOnly => 1,
+                    NativeSectionKind::Data | NativeSectionKind::Bss => 2,
+                };
+                layout.alignments[group] = layout.alignments[group].max(section.alignment);
+                let offset = align(layout.groups[group].len() as u64, section.alignment)?;
+                grow_zeroed(&mut layout.groups[group], offset)?;
+                let end = offset.checked_add(section.size).ok_or("Object link: section size overflow")?;
+                if section.data.len() as u64 > section.size {
+                    return Err("Object link: data exceeds its section size".to_string());
+                }
+                layout.groups[group].extend_from_slice(&section.data);
+                grow_zeroed(&mut layout.groups[group], end)?;
+                locations.push((group, offset));
+            }
+            layout.locations.push(locations);
+        }
+        layout.place(text_base)?;
+        Ok(layout)
+    }
+
+    pub fn place(&mut self, text_base: u64) -> Result<(), String> {
+        self.bases[0] = align(text_base, self.alignments[0])?;
+        self.bases[1] = align(self.bases[0].checked_add(self.groups[0].len() as u64)
+            .ok_or("Object link: text address overflow")?, self.alignments[1].max(4096))?;
+        self.bases[2] = align(self.bases[1].checked_add(self.groups[1].len() as u64)
+            .ok_or("Object link: read-only address overflow")?, self.alignments[2].max(4096))?;
+        Ok(())
+    }
+
+    pub fn local_address(&self, objects: &[NativeObject], object: usize, symbol: usize) -> Result<u64, String> {
+        let symbol = objects.get(object).and_then(|object| object.symbols.get(symbol))
+            .ok_or("Object link: invalid symbol identity")?;
+        match symbol.definition {
+            NativeSymbolDefinition::Absolute(value) => Ok(value),
+            NativeSymbolDefinition::Section(section, value) => {
+                let &(group, offset) = self.locations[object].get(section)
+                    .ok_or("Object link: symbol has an invalid section")?;
+                if value > objects[object].sections[section].size {
+                    return Err(format!("Object link: symbol '{}' exceeds its section", symbol.name));
+                }
+                self.bases[group].checked_add(offset).and_then(|base| base.checked_add(value))
+                    .ok_or_else(|| "Object link: symbol address overflow".to_string())
+            }
+            NativeSymbolDefinition::Undefined if symbol.weak => Ok(0),
+            NativeSymbolDefinition::Undefined => Err(format!("Object link: unresolved symbol '{}'", symbol.name)),
+        }
+    }
+}
+
+/// Link standard RV64 LP64D relocatable objects using the project's native ELF writer.
+pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
+    if objects.is_empty() { return Err("Object link: no input objects".to_string()); }
+    let globals = defined_globals(objects)?;
+    let has_start = globals.contains_key("_start");
+    let main = globals.get("main").copied();
+    if !has_start && main.is_none() {
+        return Err("Object link: executable requires '_start' or 'main'".to_string());
+    }
+    let prefix = if has_start { Vec::new() } else { c_entry_stub() };
+    let mut layout = ObjectLayout::new(objects, &prefix, 0x11000)?;
+    let symbol_address = |layout: &ObjectLayout, object_index: usize, symbol_index: usize| -> Result<u64, String> {
+        let symbol = objects[object_index].symbols.get(symbol_index)
+            .ok_or("Object link: relocation has an invalid symbol index")?;
+        if !symbol.local {
+            if let Some(&(definition_object, definition_symbol)) = globals.get(&symbol.name) {
+                return layout.local_address(objects, definition_object, definition_symbol);
+            }
+        }
+        layout.local_address(objects, object_index, symbol_index)
+    };
+    for (object_index, object) in objects.iter().enumerate() {
+        let mut high_pairs = HashMap::new();
+        for relocation in &object.relocations {
+            if relocation.kind == object::elf::R_RISCV_PCREL_HI20 {
+                let &(group, offset) = layout.locations[object_index].get(relocation.section)
+                    .ok_or("Object link: relocation has an invalid section")?;
+                let place = layout.bases[group].checked_add(offset).and_then(|value| value.checked_add(relocation.offset))
+                    .ok_or("Object link: relocation address overflow")?;
+                let target = i128::from(symbol_address(&layout, object_index, relocation.symbol)?) + i128::from(relocation.addend);
+                high_pairs.insert(place, target - i128::from(place));
+            }
+        }
+        for relocation in &object.relocations {
+            let &(group, offset) = layout.locations[object_index].get(relocation.section)
+                .ok_or("Object link: relocation has an invalid section")?;
+            let section = object.sections.get(relocation.section).ok_or("Object link: invalid input section")?;
+            let width = relocation_width(relocation.kind)?;
+            if relocation.offset.checked_add(width as u64).is_none_or(|end| end > section.size) {
+                return Err("Object link: relocation extends beyond its input section".to_string());
+            }
+            let at = offset.checked_add(relocation.offset).ok_or("Object link: relocation offset overflow")?;
+            let place = layout.bases[group].checked_add(at).ok_or("Object link: relocation address overflow")?;
+            let symbol = symbol_address(&layout, object_index, relocation.symbol)?;
+            let absolute = i128::from(symbol) + i128::from(relocation.addend);
+            let value = match relocation.kind {
+                object::elf::R_RISCV_PCREL_LO12_I | object::elf::R_RISCV_PCREL_LO12_S => {
+                    let anchor = u64::try_from(absolute).map_err(|_| "Object link: invalid PC-relative anchor")?;
+                    *high_pairs.get(&anchor).ok_or("Object link: low PC-relative relocation has no matching high relocation")?
+                }
+                object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_CALL
+                | object::elf::R_RISCV_CALL_PLT | object::elf::R_RISCV_JAL
+                | object::elf::R_RISCV_BRANCH => absolute - i128::from(place),
+                _ => absolute,
+            };
+            patch_relocation(&mut layout.groups[group], usize::try_from(at).map_err(|_| "Object link: offset exceeds host range")?, relocation, value)?;
+        }
+    }
+    let entry = if has_start {
+        let &(object, symbol) = globals.get("_start").ok_or("Object link: entry disappeared")?;
+        layout.local_address(objects, object, symbol)?
+    } else {
+        let (object, symbol) = main.ok_or("Object link: main disappeared")?;
+        let main_address = layout.local_address(objects, object, symbol)?;
+        let call = NativeRelocation { section: 0, offset: C_ENTRY_CALL_OFFSET as u64, symbol: 0, kind: object::elf::R_RISCV_CALL, addend: 0 };
+        let text_base = layout.bases[0];
+        patch_relocation(&mut layout.groups[0], C_ENTRY_CALL_OFFSET, &call,
+            i128::from(main_address) - i128::from(text_base + C_ENTRY_CALL_OFFSET as u64))?;
+        text_base
+    };
+    let mut output = ElfFile::new();
+    output.header.set_e_flags(objects.iter().fold(4, |flags, object| flags | object.flags));
+    output.set_entry_point(entry);
+    output.add_code_section(std::mem::take(&mut layout.groups[0]).into(), layout.bases[0]);
+    if !layout.groups[1].is_empty() {
+        output.add_read_only_section(std::mem::take(&mut layout.groups[1]).into(), layout.bases[1]);
+    }
+    if !layout.groups[2].is_empty() {
+        output.add_data_section(std::mem::take(&mut layout.groups[2]).into(), layout.bases[2]);
+    }
+    Ok(output.to_bytes())
+}
+
+pub(crate) fn relocation_width(kind: object::elf::RelocationType) -> Result<usize, String> {
+    match kind {
+        object::elf::R_RISCV_64 | object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT => Ok(8),
+        object::elf::R_RISCV_32 | object::elf::R_RISCV_BRANCH | object::elf::R_RISCV_JAL
+        | object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_PCREL_LO12_I
+        | object::elf::R_RISCV_PCREL_LO12_S | object::elf::R_RISCV_HI20
+        | object::elf::R_RISCV_LO12_I | object::elf::R_RISCV_LO12_S => Ok(4),
+        _ => Err(format!("Object link: unsupported RISC-V relocation type {kind:?}")),
+    }
+}
+
+pub(crate) fn patch_relocation(bytes: &mut [u8], at: usize, relocation: &NativeRelocation, value: i128) -> Result<(), String> {
+    let width = relocation_width(relocation.kind)?;
+    let data = bytes.get_mut(at..at.checked_add(width).ok_or("Object link: patch offset overflow")?)
+        .ok_or("Object link: patch exceeds output section")?;
+    if relocation.kind == object::elf::R_RISCV_64 {
+        let value = u64::try_from(value).map_err(|_| "Object link: 64-bit address overflow")?;
+        data.copy_from_slice(&value.to_le_bytes());
+        return Ok(());
+    }
+    if relocation.kind == object::elf::R_RISCV_32 {
+        let value = u32::try_from(value).map_err(|_| "Object link: 32-bit address overflow")?;
+        data.copy_from_slice(&value.to_le_bytes());
+        return Ok(());
+    }
+    let mut word = u32::from_le_bytes(data[..4].try_into().map_err(|_| "Object link: missing instruction")?);
+    let low = (value & 0xfff) as u32;
+    match relocation.kind {
+        object::elf::R_RISCV_HI20 | object::elf::R_RISCV_PCREL_HI20
+        | object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT => {
+            let high = (value + 0x800) >> 12;
+            if !(-(1i128 << 19)..(1i128 << 19)).contains(&high) {
+                return Err("Object link: high relocation exceeds the signed 32-bit code model".to_string());
+            }
+            word = (word & 0xfff) | ((high as u32 & 0xfffff) << 12);
+            if width == 8 {
+                let second = u32::from_le_bytes(data[4..8].try_into().map_err(|_| "Object link: truncated call")?);
+                data[4..8].copy_from_slice(&((second & 0x000fffff) | (low << 20)).to_le_bytes());
+            }
+        }
+        object::elf::R_RISCV_LO12_I | object::elf::R_RISCV_PCREL_LO12_I => {
+            word = (word & 0x000fffff) | (low << 20);
+        }
+        object::elf::R_RISCV_LO12_S | object::elf::R_RISCV_PCREL_LO12_S => {
+            word = (word & !0xfe000f80) | ((low >> 5) << 25) | ((low & 31) << 7);
+        }
+        object::elf::R_RISCV_JAL => {
+            if !(-(1i128 << 20)..(1i128 << 20)).contains(&value) || value & 1 != 0 {
+                return Err("Object link: JAL target is out of aligned range".to_string());
+            }
+            let displacement = value as u32;
+            word = (word & 0xfff) | (((displacement >> 20) & 1) << 31)
+                | (((displacement >> 1) & 0x3ff) << 21)
+                | (((displacement >> 11) & 1) << 20) | (displacement & 0xff000);
+        }
+        object::elf::R_RISCV_BRANCH => {
+            if !(-4096..=4094).contains(&value) || value & 1 != 0 {
+                return Err("Object link: branch target is out of aligned range".to_string());
+            }
+            let displacement = value as u32;
+            word = (word & !0xfe000f80) | (((displacement >> 12) & 1) << 31)
+                | (((displacement >> 5) & 0x3f) << 25)
+                | (((displacement >> 1) & 0xf) << 8) | (((displacement >> 11) & 1) << 7);
+        }
+        _ => return Err(format!("Object link: unsupported RISC-V relocation type {:?}", relocation.kind)),
+    }
+    data[..4].copy_from_slice(&word.to_le_bytes());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::r5asm::assembler::parse_asm;
+    use crate::r5asm::code_gen_config::CodeGenConfiguration;
+    use crate::r5asm::object_file::{compile_relocatable, read_object};
+
+    fn assemble(source: &str, exports: &[&str]) -> NativeObject {
+        let mut config = CodeGenConfiguration::default();
+        let source = parse_asm(source, &mut config).unwrap();
+        let exports = exports.iter().map(|name| name.to_string()).collect();
+        read_object(&compile_relocatable(&source, &exports, &[], &mut config).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn object_link_resolves_cross_module_code_and_data_and_reports_failures() {
+        let entry = assemble(".text\n_start:\n call answer\n li a7, 93\n ecall\n", &["_start"]);
+        let helper = assemble(".text\nanswer:\n la t0, value\n lw a0, 0(t0)\n ret\n.data\n .align 2\nvalue:\n .word 42\n", &["answer"]);
+        let output = link_objects(&[entry.clone(), helper.clone()]).unwrap();
+        assert_eq!(&output[..4], b"\x7fELF");
+        assert!(link_objects(&[entry]).unwrap_err().contains("unresolved symbol 'answer'"));
+        assert!(link_objects(&[helper.clone(), helper]).unwrap_err().contains("multiple definitions of 'answer'"));
+    }
+
+    #[test]
+    fn object_relocation_checks_bounds_and_signed_immediate_edges() {
+        let relocation = NativeRelocation { section: 0, offset: 0, symbol: 0, kind: object::elf::R_RISCV_JAL, addend: 0 };
+        let mut bytes = vec![0x6f, 0, 0, 0];
+        patch_relocation(&mut bytes, 0, &relocation, 1048574).unwrap();
+        assert!(patch_relocation(&mut bytes, 0, &relocation, 1048576).is_err());
+        assert!(patch_relocation(&mut bytes, 0, &relocation, 3).is_err());
+        assert!(patch_relocation(&mut bytes, 1, &relocation, 0).is_err());
+    }
+}
