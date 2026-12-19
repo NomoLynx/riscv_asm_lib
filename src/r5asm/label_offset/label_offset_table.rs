@@ -116,29 +116,39 @@ impl LabelOffsetTable {
     /// return the offset of a label, if the label is not found, return None
     /// the label must be the only label in the table, otherwise it will panic
     pub fn get_single_label_offset(&self, label: &str, offset_option : Option<usize>) -> Option<usize> {
+        self.get_single_label_offset_checked(label, offset_option)
+            .unwrap_or_else(|err| panic!("{err:?}"))
+    }
+
+    /// Checked variant of [`Self::get_single_label_offset`] that returns an [`AsmError`]
+    /// instead of panicking when multiple normal definitions of `label` exist.
+    pub fn get_single_label_offset_checked(
+        &self,
+        label: &str,
+        offset_option: Option<usize>,
+    ) -> Result<Option<usize>, crate::r5asm::asm_error::AsmError> {
         let target_label = LabelIndicator::from(label);
         if target_label.is_normal() {
             match self.by_real_name.get(target_label.get_real_name()) {
-                Some(idxs) if idxs.len() == 1 => Some(self.entries[idxs[0]].offset),
-                None => None,
-                Some(idxs) if idxs.is_empty() => None,
-                Some(_) => panic!("Multiple entries found for label '{}'", label),
+                Some(idxs) if idxs.len() == 1 => Ok(Some(self.entries[idxs[0]].offset)),
+                None => Ok(None),
+                Some(idxs) if idxs.is_empty() => Ok(None),
+                Some(_) => Err(crate::r5asm::asm_error::AsmError::GeneralError(
+                    (file!(), line!()).into(),
+                    format!("Multiple entries found for label '{label}'"),
+                )),
+            }
+        } else if let Some(offset) = offset_option {
+            let (back, forward) = self.get_back_forward_label_offset(label, offset, None);
+            if target_label.is_backward() {
+                Ok(back)
+            } else if target_label.is_forward() {
+                Ok(forward)
+            } else {
+                Ok(None)
             }
         } else {
-            if let Some(offset) = offset_option {
-                let (back, forward) = self.get_back_forward_label_offset(label, offset, None);
-                if target_label.is_backward() {
-                    back
-                } else if target_label.is_forward() {
-                    forward
-                } else {
-                    None // Should not happen, as we check for normal labels above
-                }
-            }
-            else {
-                // If no offset is provided, we cannot determine the label offset
-                None
-            }
+            Ok(None)
         }
     }
 

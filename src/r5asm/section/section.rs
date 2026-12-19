@@ -132,6 +132,10 @@ impl Section {
     /// update the offset of an instruction or data directive
     /// also need to expand .align to meet the alignment requirement
     pub (crate) fn update_offset(&mut self) {
+        let _ = self.update_offset_checked();
+    }
+
+    pub (crate) fn update_offset_checked(&mut self) -> Result<(), AsmError> {
         let mut rel_offset = 0usize;
         for item in self.section_items.iter_mut() {
             let va = self.sectino_offset + rel_offset;
@@ -141,11 +145,12 @@ impl Section {
                 item.set_padding_data(padding_size as u32);
                 rel_offset += padding_size;
             } else {
-                rel_offset += item.get_item().get_size().unwrap_or(0);
+                rel_offset += item.get_item().get_size()?;
             }
         }
 
         self.section_length = rel_offset;
+        Ok(())
     }
 
     pub fn get_label_offset_table(&self) -> &LabelOffsetTable {
