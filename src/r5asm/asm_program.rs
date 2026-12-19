@@ -1225,8 +1225,12 @@ impl AsmProgram {
                     SectionItem::Directive(n) => {
                         // Resolve symbolic operands in data directives, e.g. `.word function_add`.
                         let mut directive = n.clone();
+                        let floating = matches!(directive.get_name(), DirectiveName::Float | DirectiveName::Double);
+                        let references_label = |directive: &Directive, name: &str| {
+                            directive.contains_parameter(name) && !(floating && name.parse::<f64>().is_ok())
+                        };
                         if let Some(duplicated_label) = duplicated_text_labels.iter()
-                                                                        .find(|name| directive.contains_parameter(name)) {
+                                                                        .find(|name| references_label(&directive, name)) {
                             return Err(AsmError::GeneralError(
                                 (file!(), line!()).into(),
                                 format!("label '{duplicated_label}' is defined multiple times in .text and cannot be referenced from data section"),
@@ -1239,8 +1243,7 @@ impl AsmProgram {
                                 continue;
                             }
 
-                            // Only replace the label if it is actually used in the directive.
-                            if !directive.contains_parameter(label_name) {
+                            if !references_label(&directive, label_name) {
                                 continue;
                             }
 
@@ -2956,6 +2959,31 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
 
             assert!(data_bytes.len() >= 4, "data section should contain at least one .word");
             assert_eq!(&data_bytes[0..4], &(function_addr as u32).to_le_bytes());
+        }
+
+        #[test]
+        fn floating_data_literals_are_not_replaced_by_matching_labels() {
+            let mut config = CodeGenConfiguration::default();
+            let input = ".text\n_start:\nret\n.data\nNaN:\n.float NaN\n\
+                         .double NaN\n.dword NaN\n";
+            let mut program = crate::r5asm::assembler::parse_asm(input, &mut config)
+                .expect("parse both floating and address operands");
+            assert_eq!(
+                program.get_all_directives().iter().find(|directive| directive.get_name() == &DirectiveName::DWord)
+                    .unwrap().get_parameters()[0].trim(),
+                "NaN",
+                "the integer address stays symbolic until data layout",
+            );
+            program.second_round(&mut config).expect("second round");
+            program.third_round().expect("third round");
+            program.generate_program_headers(&mut config).expect("lay out data");
+            let address = program.get_labels().unwrap().get("NaN").unwrap().get_offset();
+            let bytes = program.get_machine_code_from_data(SectionType::Data).unwrap()
+                .into_iter().flat_map(|code| code.to_vec()).collect::<Vec<_>>();
+            assert_eq!(bytes.len(), 20);
+            assert!(f32::from_le_bytes(bytes[..4].try_into().unwrap()).is_nan());
+            assert!(f64::from_le_bytes(bytes[4..12].try_into().unwrap()).is_nan());
+            assert_eq!(bytes[12..], address.to_le_bytes());
         }
 
         #[test]

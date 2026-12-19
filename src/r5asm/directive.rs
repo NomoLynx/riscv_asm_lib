@@ -230,7 +230,19 @@ impl Directive {
                                 .ok_or(AsmError::NoFound((file!(), line!()).into(), format!("cannot find #inc_name = in {pair}, consider add #inc_name")))?
                                 .as_str();
         
-        let parameters = match inc_name_str.into() {
+        let inc_name = DirectiveName::from(inc_name_str);
+        // The generic evaluator can recognize a letter-only address operand as NaN or infinity.
+        let keep_address_label = |value: &str| {
+            let value = value.trim();
+            matches!(
+                inc_name,
+                DirectiveName::Word | DirectiveName::FourByte | DirectiveName::DWord
+                    | DirectiveName::EightByte | DirectiveName::Quad | DirectiveName::Long
+            )
+                && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+                && value.parse::<f64>().is_ok()
+        };
+        let parameters = match inc_name {
             DirectiveName::ASCIIZ |
             DirectiveName::String => {
                 inner.skip(1)
@@ -250,7 +262,7 @@ impl Directive {
                 inner.skip(1)
                 .map(|x| {
                     let expr_str = x.as_str().to_string();
-                    if x.as_rule() == Rule::expression {
+                    if x.as_rule() == Rule::expression && !keep_address_label(&expr_str) {
                         if let Ok(y) = expr_to_clrobj(&expr_str, None) {
                             if y.is_invalid() {
                                 expr_str
@@ -277,7 +289,7 @@ impl Directive {
                 inner.skip(1)
                     .map(|x| {
                         let expr_str = x.as_str().to_string();
-                        if x.as_rule() == Rule::expression {
+                        if x.as_rule() == Rule::expression && !keep_address_label(&expr_str) {
                             Self::compute_expr_as_i64(&expr_str)
                         }
                         else {
@@ -326,7 +338,7 @@ impl Directive {
             _ => inner.skip(1)
                     .map(|x| {
                         let expr_str = x.as_str().to_string();
-                        if x.as_rule() == Rule::expression {
+                        if x.as_rule() == Rule::expression && !keep_address_label(&expr_str) {
                             if let Ok(y) = expr_to_clrobj(&expr_str, None) {
                                 if y.is_invalid() {
                                     return expr_str;

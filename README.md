@@ -404,7 +404,9 @@ is ELF64-only, so RV32 encoding checks are not RV32 runtime acceptance.
 
 ### Floating-point data directives
 
-- `.float` and `.double` directives are supported for data emission.
+- `.float` and `.double` directives emit floating-point literals even when a
+  label has the same spelling (for example, `NaN`). Integer address operands
+  such as `.dword NaN` still resolve the label.
 - Floating-point pseudo helpers such as `pushf32` / `popf32` and `pushf64` / `popf64` are available.
 
 > Note: The project implements the subset needed by its toolchain and system-software use cases, rather than guaranteeing full coverage of every optional RISC-V extension variant.
