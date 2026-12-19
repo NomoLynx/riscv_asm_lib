@@ -110,6 +110,14 @@ impl AsmError {
     }
 }
 
+impl std::fmt::Display for AsmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.get_error_message())
+    }
+}
+
+impl std::error::Error for AsmError {}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AsmErrorSourceFileLocation(pub String, pub u32);
 

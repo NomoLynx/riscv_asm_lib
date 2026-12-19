@@ -370,19 +370,30 @@ impl Instruction {
     }
 
     pub fn from_string(input:&str, config:&mut CodeGenConfiguration) -> Result<Vec<Self>, AsmError> {
+        super::diagnostics::legacy(|| {
+            super::diagnostics::with_source("<instruction>", input.trim(), None, || {
+                super::diagnostics::phase("parse", || Self::from_string_inner(input, config))
+            })
+        })
+    }
+
+    fn from_string_inner(input:&str, config:&mut CodeGenConfiguration) -> Result<Vec<Self>, AsmError> {
         let input = input.trim();
-        let mut pairs = R5AsmParser::parse(Rule::instruction, input)
-                                            .map_err(|e| AsmError::GeneralError((file!(), line!()).into(), format!("source error @ {} and {:?}", e.line(), &e.line_col)))?;
+        let mut pairs = match R5AsmParser::parse(Rule::instruction, input) {
+            Ok(pairs) => pairs,
+            Err(error) => {
+                let (start, end) = match error.location {
+                    pest::error::InputLocation::Pos(position) => (position, position),
+                    pest::error::InputLocation::Span((start, end)) => (start, end),
+                };
+                let source = super::diagnostics::source_span(input, start, end)?;
+                super::diagnostics::note_failure("ASM_PARSE", &format!("instruction syntax error: {:?}", error.variant), source, None);
+                return Err(AsmError::GeneralError((file!(), line!()).into(), format!("source error: {error}")));
+            }
+        };
         if let Some(pair) = pairs.find(|n| n.as_str().len() == input.len()) {
             let prog_r = Self::from_pair(&pair, config);
-            if prog_r.is_err() {
-                error_str("cannot get program from Rule::instruction");
-                Err(AsmError::ParsingConversionError((file!(), line!()).into(), "cannot get program from string".to_string()))
-            }
-            else { 
-                let prog = prog_r.unwrap();
-                Ok(prog)
-            }
+            prog_r
         }
         else {
             error_string(format!("Error: {} at {}", "does not catch all string", input.to_owned()));
@@ -977,6 +988,27 @@ impl Instruction {
     }
 
     pub (crate) fn from_pair(pair:&Pair<Rule>, config:&mut CodeGenConfiguration) -> Result<Vec<Self>, AsmError> {
+        let source = super::diagnostics::pair_span(pair)?;
+        let result = super::diagnostics::with_origin(source.clone(), || Self::from_pair_inner(pair, config));
+        if result.is_err() {
+            super::diagnostics::note_source(source);
+        } else if let Ok(instructions) = &result {
+            let original = pair.as_str().split_whitespace().next();
+            if instructions.len() != 1 || instructions.first().map(|instruction| instruction.get_instruction_name()) != original {
+                super::diagnostics::transformation(source, "parse_lowering", || {
+                    core_utils::diagnostics::json!({
+                        "source_text": pair.as_str(),
+                        "input_opcode": original,
+                        "output_opcodes": instructions.iter().map(|instruction| instruction.get_instruction_name()).collect::<Vec<_>>(),
+                        "output_instruction_count": instructions.len(),
+                    })
+                });
+            }
+        }
+        result
+    }
+
+    fn from_pair_inner(pair:&Pair<Rule>, config:&mut CodeGenConfiguration) -> Result<Vec<Self>, AsmError> {
         let inner = pair.to_owned().into_inner()
                     .nth(0)
                     .ok_or(AsmError::ConversionFailed((file!(), line!()).into(), "conversion failure".to_string()))?;

@@ -1,7 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
 
-use core_utils::debug::*;
-
 use super::super::r5asm_pest::SectionItem2;
 use super::LabelOffsetTableEntry;
 use super::Label;
@@ -40,16 +38,22 @@ impl<'a> LabelTable<'a> {
 
     /// find the SectionItem2 by the label name, if there are multiple match, then panic
     pub (crate) fn get(&self, str_key:&str) -> Option<&'a SectionItem2> {
+        self.get_checked(str_key).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    pub(crate) fn get_checked(&self, str_key: &str) -> Result<Option<&'a SectionItem2>, crate::r5asm::asm_error::AsmError> {
         let label = Label::from(str_key);
-        match self.by_real_name.get(label.get_real_name()) {
+        let item = match self.by_real_name.get(label.get_real_name()) {
             Some(found_items) if found_items.len() == 1 => Some(found_items[0]),
             None => None,
             Some(found_items) if found_items.is_empty() => None,
-            Some(_) => {
-                error_string(format!("Multiple entries found for label '{}'", str_key));
-                panic!("Multiple entries found for label '{}'", str_key);
+            Some(items) => {
+                let message = format!("Multiple entries found for label '{str_key}'");
+                crate::r5asm::diagnostics::note_failure("ASM_AMBIGUOUS_SYMBOL", &message, items[1].get_source().cloned(), None);
+                return Err(crate::r5asm::asm_error::AsmError::GeneralError((file!(), line!()).into(), message));
             }
-        }
+        };
+        Ok(item)
     }
 
     /// get keys of the label table

@@ -122,6 +122,10 @@ impl ELFDynamicStructure {
 
     /// Insert an external function symbol with GNU version info and PLT/GOT relocation entries.
     pub fn insert_external_function(&mut self, symbol_name:&str, config:&super::super::code_gen_config::CodeGenConfiguration) {
+        self.try_insert_external_function(symbol_name, config).expect("Invalid external function version mapping");
+    }
+
+    pub fn try_insert_external_function(&mut self, symbol_name: &str, config: &super::super::code_gen_config::CodeGenConfiguration) -> Result<(), crate::r5asm::asm_error::AsmError> {
         let mapping = config.get_all_external_function_versions();
         if let Some((file, versions)) = mapping.find_version(symbol_name) {
             if versions.is_empty() {
@@ -149,8 +153,9 @@ impl ELFDynamicStructure {
             }
         }
         else {
-            panic!("External function '{}' version info not found", symbol_name);
-            // self.gnu_version_section.add_entry(1); // all external symbols without version are set to 1
+            let message = format!("External function '{symbol_name}' version info not found");
+            crate::r5asm::diagnostics::note_failure("ASM_EXTERNAL_VERSION", &message, None, None);
+            return Err(crate::r5asm::asm_error::AsmError::GeneralError((file!(), line!()).into(), message));
         }
 
         let offset = self.insert_string(symbol_name);
@@ -160,6 +165,7 @@ impl ELFDynamicStructure {
         self.plt_section.add_symbol();
         let r_offset = self.got_plt_section.add_symbol(self.get_plt_section().get_plt0_address());  
         self.plt_relocation_table.add_jump_slot_entry(r_offset, symbol_index as u32);
+        Ok(())
     }
 
     /// insert global pointer as symbol
@@ -202,10 +208,17 @@ impl ELFDynamicStructure {
 
     /// insert all external functions from asm program
     pub fn insert_external_functions(&mut self, asm_prog:&AsmProgram, config:&mut CodeGenConfiguration) {
+        self.try_insert_external_functions(asm_prog, config).expect("Invalid external function version mapping");
+    }
+
+    pub fn try_insert_external_functions(&mut self, asm_prog: &AsmProgram, config: &mut CodeGenConfiguration) -> Result<(), crate::r5asm::asm_error::AsmError> {
         let external_symbols = asm_prog.get_external_symbols();
         for symbol in external_symbols {
-            self.insert_external_function(symbol.get_name(), config);
+            crate::r5asm::diagnostics::at_source(asm_prog.external_symbol_source(symbol.get_name()), || {
+                self.try_insert_external_function(symbol.get_name(), config)
+            })?;
         }
+        Ok(())
     }
 
     /// insert all user-requested needed libraries from linker config
