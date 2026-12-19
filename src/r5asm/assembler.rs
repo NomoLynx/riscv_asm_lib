@@ -52,7 +52,7 @@ fn parse_asm_use_default_config_inner(input:&str) -> Result<AsmProgram, AsmError
 
 pub fn parse_asm(input:&str, config:&mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
     diagnostics::legacy(|| diagnostics::with_source("<memory>", input, None, || {
-        diagnostics::phase("parse", || parse_asm_inner(input, config))
+        diagnostics::phase("parse", || run_stage("asm.parse", || parse_asm_inner(input, config)))
     }))
 }
 
@@ -178,14 +178,14 @@ fn build_asm_solution_to_file_inner(
     asm_solution: &ASMSolution, config: &mut CodeGenConfiguration, output_file_name: &str,
 ) -> Result<(), AsmError> {
     diagnostics::metadata(config, Some(output_file_name));
-    if asm_solution.has_multiple_source_files() {
-        let input = asm_solution.get_combined_source();
-        let mut ast = diagnostics::with_sources(&asm_solution.source_units(), &input, || parse_asm(&input, config))?;
-        assemble_program_to_file(&mut ast, output_file_name, config)?;
-    } else {
-        build_asm(&asm_solution.get_main_file_name(), output_file_name, config)?;
-    }
-
+    run_stage("asm.build_solution", || {
+        if asm_solution.has_multiple_source_files() {
+            let input = asm_solution.get_combined_source();
+            let mut ast = diagnostics::with_sources(&asm_solution.source_units(), &input, || parse_asm(&input, config))?;
+            assemble_program_to_file(&mut ast, output_file_name, config)?;
+        } else {
+            build_asm(&asm_solution.get_main_file_name(), output_file_name, config)?;
+        }
         output_string(format!("built asm file: {}", output_file_name));
         Ok::<_, AsmError>(())
     }).map_err(|error| error.with_context(format!(
@@ -488,36 +488,25 @@ pub fn load_asm_source(file_path: &str, config: &mut CodeGenConfiguration) -> Re
 }
 
 fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config: &mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
+    diagnostics::metadata(config, output_file_name);
     let source = run_stage("asm.read", || {
-        std::fs::read_to_string(file_path)
-            .map_err(|error| AsmError::io_error("read assembly", file_path, error))
+        diagnostics::phase("load", || {
+            std::fs::read_to_string(file_path)
+                .map_err(|error| diagnostics::io_error("read assembly", file_path, error))
+        })
     })?;
-    //check if has md data file or data folder
-    let is_data_md_file_exist = if let Some((folder, file)) = get_additional_file_and_folder(file_path) {
-            let containing_folder = get_file_containing_folder(file_path).unwrap();
-            let data_file_exists = path_file_exists(&containing_folder, &file);
-            let folder_exists = folder_exists(&folder);
-            data_file_exists || folder_exists
-        }
-        else {
-            false
-        };
+    let (data_file, data_folder_exists) = companion_state(file_path)?;
+    let ast = if data_file.is_some() || data_folder_exists {
+        let mut input = source.clone();
+        let mut part0 = diagnostics::with_source(file_path, &source, None, || parse_asm(&source, config))?;
 
-    let ast = if is_data_md_file_exist {
-        let mut input = String::default();
-
-        //merge the .md file
-        let mut part0 = parse_asm(&source, config)?;
-
-        if let Some(data_path) = get_related_data_file(file_path) {
-            let data = read_data_md(&data_path, false).map_err(|error| {
-                AsmError::GeneralError((file!(), line!()).into(),
-                    format!("Cannot read assembly data '{data_path}': {error:?}"))
+        if let Some(data_path) = data_file {
+            merge_companion(&data_path, &mut input, &mut part0, config, |_, _| {
+                read_data_md(&data_path, false).map_err(|error| {
+                    AsmError::GeneralError((file!(), line!()).into(),
+                        format!("Cannot read assembly data '{data_path}': {error:?}"))
+                })
             })?;
-            input = format!("{}\r\n\r\n{}", source, data);
-
-            let mut part1 = parse_asm(&data, config)?;
-            part0.merge(&mut part1);
         }
 
         //merge markdown files in the data folder (date template will be handle later)

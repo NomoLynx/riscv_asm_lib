@@ -168,7 +168,8 @@ pub(crate) fn legacy<T>(operation: impl FnOnce() -> Result<T, AsmError>) -> Resu
     } else if let Some(context) = core_utils::diagnostics::current_context() {
         in_context(&context, operation)
     } else {
-        with_report(&ReportOptions { console: true, ..ReportOptions::default() }, operation).result
+        let console = core_utils::diagnostics::current_reporter().is_none();
+        with_report(&ReportOptions { console, ..ReportOptions::default() }, operation).result
     }
 }
 
@@ -345,7 +346,7 @@ pub(crate) fn io_error(operation: &str, path: &str, error: io::Error) -> AsmErro
             run.failure.io = Some(json!({ "operation": operation, "path": path, "kind": format!("{:?}", error.kind()), "os_error": error.raw_os_error() }));
         }
     }
-    AsmError::GeneralError((file!(), line!()).into(), format!("{operation} '{path}': {error}"))
+    AsmError::io_error(operation, path, error)
 }
 
 pub(crate) fn read_source(path: &str) -> Result<String, AsmError> {
@@ -370,7 +371,7 @@ pub(crate) fn transformation(source: Option<SourceSpan>, rule: &str, details: im
 
 fn error_code(error: &AsmError) -> &'static str {
     match error {
-        AsmError::IOError => "ASM_IO",
+        AsmError::IOError | AsmError::IOErrorWithContext { .. } => "ASM_IO",
         AsmError::NoFound(..) => "ASM_NOT_FOUND",
         AsmError::NotSupportedOperation(..) => "ASM_UNSUPPORTED",
         AsmError::ConversionFailed(..) | AsmError::ConverstionError(..) => "ASM_CONVERSION",
