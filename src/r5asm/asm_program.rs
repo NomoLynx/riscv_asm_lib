@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use core_utils::filesystem::write_to_file;
+use core_utils::diagnostics::current_reporter;
 use parser_lib::common::pascal;
 use pest::iterators::Pair;
 
@@ -959,7 +959,6 @@ impl AsmProgram {
                 Ok(vec![item.clone()])
             }
             _ => {
-                error_string(format!(""));
                 Err(AsmError::NoFound((file!(), line!()).into(), format!("need to add process logic for {inc:?} when convert psudeo code")))
             }
         }
@@ -1229,9 +1228,8 @@ impl AsmProgram {
     pub (crate) fn link_to_bin(&mut self, file_path:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
         let data = self.generate_binary(config)?;
 
-        let err_msg = format!("cannot write to file {}", file_path);
         std::fs::write(file_path, data)
-                .map_err(|_| { AsmError::GeneralError((file!(), line!()).into(), err_msg) })
+            .map_err(|error| AsmError::io_error("write ELF", file_path, error))
     }
 
     /// update the virtual address for all incs in the text section, 
@@ -1341,7 +1339,10 @@ impl AsmProgram {
             code.push("\n\n".to_string());
             code.push(labels.to_markdown());
 
-            let _ = write_to_file("text_section_debug.s", & code.join("\r\n"));
+            super::write_to_file("text_section_debug.s", &code.join("\r\n"))?;
+            if let Some(reporter) = current_reporter() {
+                reporter.artifact("assembly_listing", "text_section_debug.s");
+            }
         }
 
         Ok(())
@@ -1574,7 +1575,7 @@ impl AsmProgram {
             )?;
         }
 
-        elf_file.save_md_file("linker_debug.md").unwrap();
+        Self::write_linker_debug(&elf_file)?;
         Ok(elf_file)
     }
 
@@ -1659,8 +1660,21 @@ impl AsmProgram {
         section_structure.update();
         elf_file <<= &section_structure;
 
-        elf_file.save_md_file("linker_debug.md").unwrap();
+        Self::write_linker_debug(&elf_file)?;
         Ok(elf_file)
+    }
+
+    fn write_linker_debug(elf_file: &ElfFile) -> Result<(), AsmError> {
+        if let Some(reporter) = current_reporter() {
+            if reporter.trace_enabled() {
+                let markdown = super::elf_file::traits::ToMarkdown::to_markdown(elf_file);
+                reporter.snapshot("asm-linker.md", &markdown);
+            }
+            Ok(())
+        } else {
+            elf_file.save_md_file("linker_debug.md")
+                .map_err(|error| AsmError::io_error("write linker debug file", "linker_debug.md", error))
+        }
     }
 
     /// get all directives defined in the program

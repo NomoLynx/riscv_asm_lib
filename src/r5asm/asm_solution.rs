@@ -5,6 +5,7 @@ use std::{
 
 use crate::r5asm::{asm_error::AsmError, code_gen_config::CodeGenConfiguration, foreign_data::csv_data::CVSDataType};
 pub use core_utils::file_object::FileObject;
+use core_utils::diagnostics::{current_reporter, run_stage};
 use core_utils::string::*;
 use core_utils::{filesystem::get_file_name_without_extension, number::get_u64_from_str};
 use parser_lib::ini::{get_ini_properties, parse_ini_from_file};
@@ -281,11 +282,21 @@ impl ASMSolution {
 
     /// save to hard disk
     pub fn save_to_disk(&mut self, path: &str) {
+        self.try_save_to_disk(path).unwrap();
+    }
+
+    /// Save using the legacy paths and serialization, returning path-specific I/O failures.
+    pub fn try_save_to_disk(&mut self, path: &str) -> Result<(), AsmError> {
+        run_stage("asm.write_solution", || self.try_save_to_disk_inner(path))
+    }
+
+    fn try_save_to_disk_inner(&mut self, path: &str) -> Result<(), AsmError> {
         self.set_container_path(Some(path.to_string()));
         self.set_main_file_path(None);
 
         // create folder
-        std::fs::create_dir_all(path).unwrap();
+        std::fs::create_dir_all(path)
+            .map_err(|error| AsmError::io_error("create solution directory", path, error))?;
 
         // save main file
         let main_file_path = format!(
@@ -294,7 +305,8 @@ impl ASMSolution {
             self.main_file.get_file_name(),
             self.main_file.get_file_extension()
         );
-        std::fs::write(main_file_path, self.main_file.get_content()).unwrap();
+        std::fs::write(&main_file_path, self.main_file.get_content())
+            .map_err(|error| AsmError::io_error("write assembly source", &main_file_path, error))?;
 
         // save additional source files
         for file in self.source_files.iter().skip(1) {
@@ -304,7 +316,8 @@ impl ASMSolution {
                 file.get_file_name(),
                 file.get_file_extension()
             );
-            std::fs::write(file_path, file.get_content()).unwrap();
+            std::fs::write(&file_path, file.get_content())
+                .map_err(|error| AsmError::io_error("write assembly source", &file_path, error))?;
         }
 
         // save data file
@@ -315,21 +328,24 @@ impl ASMSolution {
                 data_file.get_file_name(),
                 data_file.get_file_extension()
             );
-            std::fs::write(data_file_path, data_file.get_content()).unwrap();
+            std::fs::write(&data_file_path, data_file.get_content())
+                .map_err(|error| AsmError::io_error("write solution data", &data_file_path, error))?;
         }
 
         // remove all folders
         for folder_name in self.get_folder_names() {
             let folder_path = format!("{}/{}", path, folder_name);
             if std::path::Path::new(&folder_path).exists() {
-                std::fs::remove_dir_all(&folder_path).unwrap();
+                std::fs::remove_dir_all(&folder_path)
+                    .map_err(|error| AsmError::io_error("remove stale solution directory", &folder_path, error))?;
             }
         }
 
         // save data files
         for (folder_name, files) in &self.folder_name {
             let folder_path = format!("{}/{}", path, folder_name);
-            std::fs::create_dir_all(&folder_path).unwrap();
+            std::fs::create_dir_all(&folder_path)
+                .map_err(|error| AsmError::io_error("create solution data directory", &folder_path, error))?;
             for file in files {
                 let file_path = format!(
                     "{}/{}.{}",
@@ -337,9 +353,14 @@ impl ASMSolution {
                     file.get_file_name(),
                     file.get_file_extension()
                 );
-                std::fs::write(file_path, file.get_content()).unwrap();
+                std::fs::write(&file_path, file.get_content())
+                    .map_err(|error| AsmError::io_error("write solution data", &file_path, error))?;
             }
         }
+        if let Some(reporter) = current_reporter() {
+            reporter.artifact("assembly_solution", path);
+        }
+        Ok(())
     }
 
     fn resolve_ini_file_path(base_folder: &Path, raw_value: &str) -> String {
