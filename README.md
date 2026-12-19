@@ -37,6 +37,13 @@ The current codebase includes the following updates and fixes:
 - Support `Zba`, `Zbb`, `Zbs`, `F`, `D`, and main integer/CSR instruction families.
 - Expose a C-friendly crate interface for embedding from native tooling.
 
+### Linker relaxation
+
+Symbolic `call` and `tail` across `.text` sections use a single `jal` when
+reachable and an `auipc`/`jalr` pair otherwise. The fixed-point layout also
+widens automatically compressed branches and jumps when their targets move
+out of range. PLT stubs always retain fixed-width instructions.
+
 Floating-point conversions accept the legal rounding options `rne`, `rtz`,
 `rdn`, `rup`, `rmm` and `dyn`. Atomic/vector options such as `aq`, `aqrel`,
 `rel` and `v0.t` are not rounding modes and are rejected on conversions rather
@@ -202,6 +209,40 @@ context. Outside a build scope `core_utils` logging behavior is unchanged.
 
 The assembler supports building more than one assembly source file through `ASMSolution` and INI-based project configuration.
 
+Source-language frontends can also use `load_asm_source` to load each generated
+source with its real companion files before linking. On the returned
+`AsmProgram`, `namespace_local_symbols` qualifies private labels and aliases
+without changing string data, `remove_source_externs` removes references resolved
+by other units, and `append_link_unit` combines sections before final layout.
+`build_asm_program` then runs the normal native assembly/link pipeline. These
+source-program APIs are not relocatable-object or static-archive support.
+
+### Relocatable objects and reusable C libraries
+
+[The object module](src/r5asm/object_file.rs) uses native assembler encodings
+and the `object` crate's ELF container reader/writer to emit genuine RV64 LP64D
+`ET_REL` objects. It preserves sections/alignment, local versus public symbols,
+PC-relative high/low pairs, calls/jumps/branches, and supported absolute data
+relocations. Unsupported inputs are errors, not source-bundle fallbacks.
+
+[The object linker](src/r5asm/object_linker.rs) applies relocations and reuses
+the native ELF writer for executables.
+[Static archives](src/r5asm/static_archive.rs) are deterministic standard `ar`
+files with a GNU/SysV symbol index and dependency-driven member extraction.
+[Dynamic linking](src/r5asm/shared_object.rs) emits PIC shared objects and
+separate dynamic executables with eager GOT/PLT binding, public function/data
+symbols, SONAME/NEEDED metadata, and standard loader relocations. Static/private
+symbols are not exported; executable data definitions can interpose.
+
+The C CLI is in sibling `test_code_data/tooling/cbuild`. It exposes `-c`,
+`--static-lib`, `--shared`, `--soname`, and `.o`/`.a`/`.so` input linking. These
+paths preserve the current C backend's caller-owned frame/argument convention;
+standard ELF containers alone do not certify another compiler's C ABI.
+The initial supported object profile is little-endian RV64 LP64D. TLS, common
+symbols, indirect-function resolvers, non-default global visibility, other relocation kinds, and dynamic
+address sequences outside the supported compiler-emitted pairs are rejected.
+Existing `.s`/`.rvsln` builds and their output conventions are unchanged.
+
 The direct single-file build path remains available, and the project also exposes dedicated initialization entry points for INI-driven flows.
 
 Example `project.ini`:
@@ -234,6 +275,28 @@ The relevant APIs are:
 Relative paths are resolved from the INI file location, which makes it easy to assemble a project directory without manually flattening every source path.
 
 When `is_build_lib = false`, output naming follows the executable flow (`<main>.elf`). When `is_build_lib = true`, the library emits a shared-object style result (`<main>.so`).
+
+### Compilation reporting and checked writes
+
+`build_asm_with_reporter`, `build_asm_solution_with_reporter`, and
+`build_asm_solution_to_file_with_reporter` accept the original arguments followed
+by `&core_utils::diagnostics::Reporter`. Existing entrypoints remain usable.
+Events distinguish `asm.read`, `asm.parse`, `asm.rounds.second`,
+`asm.rounds.third`, and `asm.link`, including failed stages. Errors retain input
+and output paths and available underlying causes; the owning frontend publishes
+the diagnostic once and finishes its `CompilationSession`.
+
+Use `ASMSolution::try_save_to_disk(&mut self, path: &str) -> Result<(), AsmError>`
+for checked source/data writes with unchanged paths and serialization.
+`save_to_disk` retains its original `()` signature and panic-on-failure behavior.
+When a reporter is entered, checked saves emit `asm.write_solution` stage
+events. Merged-source debug snapshots are opt-in through
+`ReportingOptions::trace`, as do linker Markdown snapshots; the no-reporter
+build retains its legacy `temp.s` and `linker_debug.md` output. Explicitly
+requested assembly listings also propagate write failures.
+`AsmError::is_io_error()` classifies legacy and contextual I/O failures;
+`io_context()` returns optional `(operation, path, cause)` strings. Build wrappers
+preserve that typed context instead of flattening I/O failures into general errors.
 
 ---
 

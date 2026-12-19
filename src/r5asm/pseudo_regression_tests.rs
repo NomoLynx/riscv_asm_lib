@@ -162,12 +162,11 @@ target_lbl:
     assert_eq!(words[8] & b_mask, (10 << 20) | (11 << 15) | (6 << 12) | 0x63); // bgtu -> bltu x11, x10
     assert_eq!(words[9] & b_mask, (10 << 20) | (11 << 15) | (7 << 12) | 0x63); // bleu -> bgeu x11, x10
 
-    // jr x11, jalr x11, ret, tail target_lbl (auipc x6 + jalr x0, lo(x6))
+    // jr x11, jalr x11, ret, and close-range tail target_lbl (relaxes to 1-insn jal x0, +100)
     assert_eq!(words[19], 0x0005_8067); // jalr x0, 0(x11)
     assert_eq!(words[20], 0x0005_80e7); // jalr x1, 0(x11)
     assert_eq!(words[21], 0x0000_8067); // jalr x0, 0(x1)
-    assert_eq!(words[22] & 0xfff, 0x0317); // auipc x6, hi
-    assert_eq!(words[23] & 0x000f_ffff, 0x0003_0067); // jalr x0, lo(x6)
+    assert_eq!(words[22], 0x0640_006f); // jal x0, +100 (relaxed 1-instruction tail)
 
     // Global store pseudoinstruction must reject aliasing scratch register == source or x0
     for bad_store in [
@@ -179,4 +178,168 @@ target_lbl:
             "Aliased/x0 scratch in `{bad_store}` must be rejected"
         );
     }
+}
+
+#[test]
+fn linker_relaxation_binds_calls_to_text_symbols_not_data_placeholders() {
+    let words = try_assemble_words(
+        ".data\ncallee:\n.dword 0\n.text\n_start:\ncall callee\nret\ncallee:\nret\n",
+        8,
+    ).unwrap();
+    assert_eq!(words, [0x0080_00ef, 0x0000_8067, 0x0000_8067]);
+}
+
+#[test]
+fn linker_relaxation_uses_final_virtual_layout_at_jal_boundary() {
+    let mut source = String::from(".text\n_start:\n");
+    source.push_str(&"nop\n".repeat(600));
+    source.push_str("target:\nret\n.align 20\n");
+    source.push_str(&"call target\n".repeat(900));
+    source.push_str("tail target\n");
+    let words = try_assemble_words(&source, 8).unwrap();
+    assert_eq!(
+        words.iter().filter(|word| *word & 0x7f == 0x6f).count(),
+        901,
+        "all final-VA displacements fit JAL even when the zero-based layout does not",
+    );
+    let tail = *words.last().unwrap();
+    let immediate = ((tail >> 31) << 20)
+        | (((tail >> 12) & 0xff) << 12)
+        | (((tail >> 20) & 1) << 11)
+        | (((tail >> 21) & 0x3ff) << 1);
+    assert_eq!((immediate as i32) << 11 >> 11, -1_045_680);
+}
+
+#[test]
+fn linker_relaxation_covers_tail_cross_text_sections_boundary_calls_and_rvc_widening() {
+    // 1. Finding 1 & 2: Cross-.text-section j / jal / call / tail / beq relax to 1 instruction
+    //    and encode exact PC-relative offsets (not truncated absolute virtual addresses).
+    let cross_section_src = "\
+.text
+_start:
+    j sec2_entry
+    call sec2_fn
+    tail sec2_tail
+    beq x10, x11, sec2_tail
+.data
+    .word 0xdeadbeef
+.text
+sec2_entry:
+    addi x10, x0, 1
+    j _start
+sec2_fn:
+    call _start
+    ret
+sec2_tail:
+    tail _start
+";
+    let words = try_assemble_words(cross_section_src, 8)
+        .expect("cross-.text-section jumps/calls/tails should assemble and relax");
+    // Expected layout (all 4-byte single instructions, total 9 words = 36 bytes):
+    // 0x00: j sec2_entry      -> jal x0, +16  (0x0100_006f)
+    // 0x04: call sec2_fn      -> jal ra, +20  (0x0140_00ef)
+    // 0x08: tail sec2_tail    -> jal x0, +24  (0x0180_006f)
+    // 0x0c: beq x10,x11,sec2_tail -> +20
+    // 0x10: sec2_entry: addi x10, x0, 1
+    // 0x14: j _start          -> jal x0, -20  (0xfedff06f)
+    // 0x18: sec2_fn: call _start -> jal ra, -24 (0xfe9ff0ef)
+    // 0x1c: ret               -> jalr x0, 0(x1)
+    // 0x20: sec2_tail: tail _start -> jal x0, -32 (0xfe1ff06f)
+    assert_eq!(words.len(), 9, "every close cross-.text jump/call/tail must be 1 instruction");
+    assert_eq!(words[0], 0x0100_006f);
+    assert_eq!(words[1], 0x0140_00ef);
+    assert_eq!(words[2], 0x0180_006f);
+    assert_eq!(words[5], 0xfedf_f06f);
+    assert_eq!(words[6], 0xfe9f_f0ef);
+    assert_eq!(words[8], 0xfe1f_f06f);
+
+    // 2. Cross-.text-section >1 MiB j / call / tail must expand to 2-instruction auipc + jalr.
+    let cross_far_src = "\
+.text
+_start:
+    j far_sec_lbl
+    call far_sec_lbl
+    tail far_sec_lbl
+.data
+    .word 1
+.text
+    .align 21
+far_sec_lbl:
+    ret
+";
+    let far_words = try_assemble_words(cross_far_src, 8)
+        .expect("cross-.text-section >1 MiB jumps/calls/tails should expand to auipc+jalr");
+    // 3 pairs (6 words) at 0x81001000..0x81001018 -> far_sec_lbl at 0x81200000
+    assert_eq!(far_words[0] & 0xfff, 0x0297); // auipc t0(x5)
+    assert_eq!(far_words[1] & 0x000f_ffff, 0x0002_8067); // jalr x0, lo(t0)
+    assert_eq!(far_words[2] & 0xfff, 0x0097); // auipc ra(x1)
+    assert_eq!(far_words[3] & 0x000f_ffff, 0x0000_80e7); // jalr ra, lo(ra)
+    assert_eq!(far_words[4] & 0xfff, 0x0317); // auipc x6(t1)
+    assert_eq!(far_words[5] & 0x000f_ffff, 0x0003_0067); // jalr x0, lo(x6)
+
+    // 3. Finding 5a: Optimistic call/tail sizing near ±1 MiB boundary:
+    //    `boundary_target` is at VA 0x81001000 + 2400 = 0x81001960 (offset 2400).
+    //    `.align 20` places the caller block at VA 0x81100000 (offset 0x100000 = 1,048,576 at base=0).
+    //    400 backward `call boundary_target` + 1 `tail boundary_target`:
+    //    - With 8B per call/tail (401 * 8 = 3208B): last instruction is at 0x100000 + 3200 = 1,051,776,
+    //      disp = 2400 - 1,051,776 = -1,049,376 (outside -1,048,576 -> single-pass over-estimated > 1 MiB!).
+    //    - With relaxed 4B per call/tail (401 * 4 = 1604B): last instruction is at 0x100000 + 1600 = 1,050,176,
+    //      disp at base=0 is 2400 - 1,050,176 = -1,047,776 (inside -1,048,576!), and at VA 0x81100000
+    //      disp is 0x81001960 - 0x81100640 = -1,043,680 (also inside -1,048,576!).
+    let mut boundary_src = String::from(".text\n_start:\n");
+    boundary_src.push_str(&"    nop\n".repeat(600));
+    boundary_src.push_str("boundary_target:\n    ret\n    .align 20\n");
+    for _ in 0..400 {
+        boundary_src.push_str("    call boundary_target\n");
+    }
+    boundary_src.push_str("    tail boundary_target\n");
+    let boundary_words = try_assemble_words(&boundary_src, 8)
+        .expect("boundary call/tail within post-relaxation 1 MiB should assemble");
+    // Last two instructions in .text are the 400th `call boundary_target` and `tail boundary_target`
+    let n = boundary_words.len();
+    assert_eq!(boundary_words[n - 2] & 0xfff, 0x00ef, "400th call boundary_target should relax to single jal ra");
+    assert_eq!(boundary_words[n - 1] & 0xfff, 0x006f, "tail boundary_target should relax to single jal x0");
+
+    // 4. Finding 5b: Under compact optimization, auto-compacted c.beqz (±256B) and c.j (±2046B)
+    //    pushed past their RVC limits by >1 MiB jal expansions widen cleanly back to 4B beq / jal.
+    let mut rvc_widen_src = String::from(
+        ".text\n_start:\n    beq x8, x0, rvc_b_target\n    j rvc_j_target\n    jal x0, very_far_lbl\n    jal x0, very_far_lbl\n",
+    );
+    // Initial offsets (all 4B): beq@0, j@4, jal1@8, jal2@12 + 60 * 4B(240B) -> rvc_b_target@256? Use 59 * 4B(236B) + c.nop(2B):
+    // Let's use 60 * 4B = 240B: initial rvc_b_target@256? Wait: beq@0, j@4, jal1@8, jal2@12 + 59 * 4B(236B) -> rvc_b_target@248 (disp=248 <= 254 -> c.beqz!).
+    // After beq->2B, j->2B, jal1->8B, jal2->8B: c.beqz@0, rvc_b_target = 2 + 2 + 8 + 8 + 236 = 256 (> 254 -> widens c.beqz to 4B beq!).
+    rvc_widen_src.push_str(&"    ori x7, x0, 1\n".repeat(59));
+    rvc_widen_src.push_str("rvc_b_target:\n");
+    // Initial j@4: 12 + 236 + 449 * 4B(1796B) = 2044 -> disp = 2044 - 4 = 2040 (<= 2046 -> c.j!).
+    // After jal1->8B & jal2->8B (+8B) and j->2B (-2B): disp = 2040 - 2 + 8 = 2046... add 1 c.nop (addi x0,x0,0: 4B initial -> disp=2044 <= 2046, 2B compact -> disp = 2044 - 2 + 8 - 2 = 2048 > 2046 -> widens c.j to 4B jal!).
+    rvc_widen_src.push_str("    addi x0, x0, 0\n");
+    rvc_widen_src.push_str(&"    ori x7, x0, 1\n".repeat(449));
+    rvc_widen_src.push_str("rvc_j_target:\n    .align 21\nvery_far_lbl:\n    ebreak\n");
+
+    let mut compact_cfg = CodeGenConfiguration::default();
+    compact_cfg.set_optimize_to_compact_code(true);
+    let mut compact_prog = parse_asm(&rvc_widen_src, &mut compact_cfg).expect("parse RVC widen fixture");
+    compact_prog
+        .second_round(&mut compact_cfg)
+        .expect("RVC branches pushed past range by far-jal expansion must widen cleanly");
+    compact_prog.third_round().unwrap();
+    let elf = compact_prog
+        .generate_binary(&mut compact_cfg)
+        .expect("widened RVC branches must encode valid ELF");
+    let phoff = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
+    let text_off = u64::from_le_bytes(elf[phoff + 8..phoff + 16].try_into().unwrap()) as usize;
+    let first_w = u32::from_le_bytes(elf[text_off..text_off + 4].try_into().unwrap());
+    let second_w = u32::from_le_bytes(elf[text_off + 4..text_off + 8].try_into().unwrap());
+    assert_eq!(first_w & 0x7f, 0x63, "overflowed c.beqz must widen back to 32-bit B-type beq");
+    assert_eq!(second_w & 0x7f, 0x6f, "overflowed c.j must widen back to 32-bit J-type jal");
+
+    // 5. High alignment (.align 13 = 8 KiB) inside .text recomputes exact VA-based jal displacement:
+    //    _start at 0x81001000, .align 13 places aligned_target at 0x81002000 -> disp = +0x1000 (4096).
+    let align13_words = try_assemble_words(
+        ".text\n_start:\n    j aligned_target\n    .align 13\naligned_target:\n    ret\n",
+        8,
+    )
+    .expect(".align 13 jal should assemble");
+    // jal x0, +0x1000 -> imm[12]=1 (bit 12), opcode=0x6f -> 0x0000_106f
+    assert_eq!(align13_words[0], 0x0000_106f);
 }

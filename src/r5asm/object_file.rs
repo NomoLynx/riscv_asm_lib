@@ -1,0 +1,604 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use object::write::{Object as WritableObject, Relocation, Symbol, SymbolSection};
+use object::{
+    Architecture, BinaryFormat, Endianness, FileFlags, Object, ObjectSection, ObjectSymbol,
+    RelocationFlags, RelocationTarget, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
+};
+
+use super::asm_program::AsmProgram;
+use super::assembler::parse_asm;
+use super::code_gen_config::CodeGenConfiguration;
+use super::directive::DirectiveName;
+use super::elf_section::SectionType;
+use super::r5asm_pest::{SectionItem, SectionItem2};
+use super::register::Register;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeSectionKind {
+    Text,
+    ReadOnly,
+    Data,
+    Bss,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeSection {
+    pub name: String,
+    pub kind: NativeSectionKind,
+    pub alignment: u64,
+    pub data: Vec<u8>,
+    pub size: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeSymbolKind {
+    Function,
+    Data,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeSymbolDefinition {
+    Undefined,
+    Absolute(u64),
+    Section(usize, u64),
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeSymbol {
+    pub name: String,
+    pub kind: NativeSymbolKind,
+    pub local: bool,
+    pub weak: bool,
+    pub size: u64,
+    pub definition: NativeSymbolDefinition,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeRelocation {
+    pub section: usize,
+    pub offset: u64,
+    pub symbol: usize,
+    pub kind: object::elf::RelocationType,
+    pub addend: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeObject {
+    pub sections: Vec<NativeSection>,
+    pub symbols: Vec<NativeSymbol>,
+    pub relocations: Vec<NativeRelocation>,
+    pub flags: u32,
+}
+
+pub struct DataAddressRelocation {
+    pub destination: String,
+    pub destination_offset: u64,
+    pub target: String,
+    pub addend: i64,
+}
+
+fn object_error(error: impl std::fmt::Debug) -> String {
+    format!("RISC-V object: {error:?}")
+}
+
+fn numeric_value(value: &str) -> Option<u64> {
+    core_utils::number::get_u64_from_str(value).ok()
+        .or_else(|| core_utils::number::get_i64_from_str(value).ok().map(|value| value as u64))
+}
+
+fn symbolic_value(value: &str) -> Option<(String, i64)> {
+    let value = value.trim();
+    let end = value.char_indices().find_map(|(index, ch)| {
+        (!(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '$'))).then_some(index)
+    }).unwrap_or(value.len());
+    let name = &value[..end];
+    if name.is_empty() || name.as_bytes()[0].is_ascii_digit() {
+        return None;
+    }
+    let suffix = value[end..].trim();
+    let addend = if suffix.is_empty() {
+        0
+    } else {
+        let (negative, raw) = if let Some(raw) = suffix.strip_prefix('-') {
+            (true, raw)
+        } else {
+            (false, suffix.strip_prefix('+')?)
+        };
+        let amount = i64::try_from(numeric_value(raw.trim())?).ok()?;
+        if negative { amount.checked_neg()? } else { amount }
+    };
+    Some((name.to_string(), addend))
+}
+
+fn section_kind(kind: SectionType) -> Option<(NativeSectionKind, &'static str)> {
+    match kind {
+        SectionType::Text => Some((NativeSectionKind::Text, ".text")),
+        SectionType::Readonlydata => Some((NativeSectionKind::ReadOnly, ".rodata")),
+        SectionType::Data => Some((NativeSectionKind::Data, ".data")),
+        SectionType::Bss => Some((NativeSectionKind::Bss, ".bss")),
+        _ => None,
+    }
+}
+
+/// Assemble actual instruction bytes and retain unresolved addresses as ELF relocations.
+pub fn compile_relocatable(
+    source: &AsmProgram,
+    exported: &HashSet<String>,
+    addresses: &[DataAddressRelocation],
+    config: &mut CodeGenConfiguration,
+) -> Result<Vec<u8>, String> {
+    if *config.get_build_target() != 8 {
+        return Err(object_error("relocatable C objects currently require RV64"));
+    }
+    let mut program = parse_asm("", config).map_err(object_error)?;
+    program.append_link_unit(&mut source.clone());
+    let mut config = config.clone();
+    config.set_optimize_to_compact_code(false);
+    program.second_round_with_compact(&mut config, false).map_err(object_error)?;
+    for kind in [SectionType::Text, SectionType::Readonlydata, SectionType::Data, SectionType::Bss] {
+        program.update_section(kind, 0);
+    }
+    let mut result = NativeObject {
+        sections: Vec::new(), symbols: Vec::new(), relocations: Vec::new(), flags: 4,
+    };
+    let mut symbol_indices = BTreeMap::new();
+    let mut section_indices = Vec::new();
+    for section in program.get_sections() {
+        let kind = section_kind(section.get_section_type());
+        let Some((kind, name)) = kind else {
+            section_indices.push(None);
+            continue;
+        };
+        let index = result.sections.len();
+        section_indices.push(Some(index));
+        let mut alignment = 1u64;
+        for item in section.get_all_items() {
+            if let Some(power) = item.get_align() {
+                alignment = alignment.max(1u64.checked_shl(power)
+                    .ok_or_else(|| object_error("section alignment exceeds 64 bits"))?);
+            }
+            if let Some(label) = item.get_label() {
+                if symbol_indices.contains_key(label) {
+                    return Err(object_error(format!("duplicate label '{label}'")));
+                }
+                symbol_indices.insert(label.clone(), result.symbols.len());
+                result.symbols.push(NativeSymbol {
+                    name: label.clone(),
+                    kind: if kind == NativeSectionKind::Text { NativeSymbolKind::Function } else { NativeSymbolKind::Data },
+                    local: !exported.contains(label), weak: false, size: 0,
+                    definition: NativeSymbolDefinition::Section(index, item.get_offset() as u64),
+                });
+            }
+            if let Some((name, value)) = item.get_directive().and_then(|directive| directive.get_equ()) {
+                let value = numeric_value(value)
+                    .ok_or_else(|| object_error(format!("unsupported alias expression '{value}'")))?;
+                if symbol_indices.insert(name.clone(), result.symbols.len()).is_some() {
+                    return Err(object_error(format!("duplicate alias '{name}'")));
+                }
+                result.symbols.push(NativeSymbol {
+                    name: name.clone(), kind: NativeSymbolKind::Other, local: true, weak: false,
+                    size: 0, definition: NativeSymbolDefinition::Absolute(value),
+                });
+            }
+        }
+        result.sections.push(NativeSection {
+            name: name.to_string(), kind, alignment, data: Vec::new(), size: 0,
+        });
+    }
+    let labels = program.get_labels().map_err(object_error)?;
+    let label_offsets = program.get_labels().map_err(object_error)?.into();
+    let registers = Register::new();
+    for (input_index, section) in program.get_sections().iter().enumerate() {
+        let Some(output_index) = section_indices[input_index] else {
+            for item in section.get_all_items() {
+                if item.get_item().get_size().map_err(object_error)? != 0 {
+                    return Err(object_error("unsupported nonempty source section"));
+                }
+            }
+            continue;
+        };
+        let mut high_pairs: HashMap<String, (String, u64)> = HashMap::new();
+        for item in section.get_all_items() {
+            let offset = item.get_offset() as u64;
+            match item.get_item() {
+                SectionItem::Instruction(instruction) => {
+                    let mut instruction = instruction.clone();
+                    if let Some(value) = instruction.get_imm().and_then(|immediate| immediate.get_value()) {
+                        if instruction.rel_fun.is_none() && registers.is_register_name(&value)
+                            && !symbol_indices.contains_key(&value)
+                        {
+                            let value = registers.get_register_value(Some(&value)).map_err(object_error)?;
+                            instruction.set_imm_value(&value.to_string());
+                        } else if numeric_value(&value).is_none() {
+                            let (name, addend) = symbolic_value(&value)
+                                .ok_or_else(|| object_error(format!("unsupported instruction expression '{value}'")))?;
+                            let relocation = match instruction.rel_fun.as_deref() {
+                                Some("%pcrel_hi" | "%pcrel_hi_la") => {
+                                    let anchor = format!(".Lr5asm_hi_{output_index}_{offset}");
+                                    add_local_symbol(&mut result, &mut symbol_indices, anchor.clone(), output_index, offset)?;
+                                    let destination = instruction.get_r0().cloned()
+                                        .ok_or_else(|| object_error("PC-relative high relocation has no destination register"))?;
+                                    high_pairs.insert(destination, (anchor, offset));
+                                    (object::elf::R_RISCV_PCREL_HI20, name, addend)
+                                }
+                                Some("%pcrel_lo" | "%pcrel_lo_la") => {
+                                    let source = instruction.get_r1().cloned()
+                                        .ok_or_else(|| object_error("PC-relative low relocation has no base register"))?;
+                                    let anchor = high_pairs.get(&source)
+                                        .filter(|(_, position)| position.checked_add(4) == Some(offset))
+                                        .map(|(anchor, _)| anchor.clone())
+                                        .or_else(|| symbol_indices.get(&name).map(|_| name.clone()))
+                                        .ok_or_else(|| object_error(format!("unpaired PC-relative low relocation for '{name}'")))?;
+                                    let kind = if instruction.inc_type == super::r5asm_pest::InstructionTypes::S {
+                                        object::elf::R_RISCV_PCREL_LO12_S
+                                    } else { object::elf::R_RISCV_PCREL_LO12_I };
+                                    (kind, anchor, 0)
+                                }
+                                Some("%hi") => (object::elf::R_RISCV_HI20, name, addend),
+                                Some("%lo") => {
+                                    let kind = if instruction.inc_type == super::r5asm_pest::InstructionTypes::S {
+                                        object::elf::R_RISCV_LO12_S
+                                    } else { object::elf::R_RISCV_LO12_I };
+                                    (kind, name, addend)
+                                }
+                                Some(other) => return Err(object_error(format!("unsupported instruction relocation '{other}'"))),
+                                None if instruction.inc_type == super::r5asm_pest::InstructionTypes::B =>
+                                    (object::elf::R_RISCV_BRANCH, name, addend),
+                                None if instruction.get_instruction_name() == "jal" =>
+                                    (object::elf::R_RISCV_JAL, name, addend),
+                                None => return Err(object_error(format!("unsupported symbolic instruction operand '{value}'"))),
+                            };
+                            let symbol = ensure_symbol(&mut result, &mut symbol_indices, &relocation.1);
+                            result.relocations.push(NativeRelocation {
+                                section: output_index, offset, symbol, kind: relocation.0, addend: relocation.2,
+                            });
+                            instruction.set_imm_value("0");
+                            instruction.rel_fun = None;
+                            instruction.set_virtual_address(0);
+                        }
+                    }
+                    let mut encoded = SectionItem2::new(item.get_offset(), SectionItem::Instruction(instruction));
+                    if encoded.get_inc().is_some_and(|instruction| instruction.get_imm().is_some()) {
+                        let immediate = encoded.get_imm_value(&label_offsets, &registers, &Vec::new())
+                            .map_err(object_error)?;
+                        if let Some(instruction) = encoded.get_inc_mut() {
+                            instruction.set_virtual_address(immediate);
+                        }
+                    }
+                    let bytes: Vec<_> = program.get_machine_code_list_for_target(&encoded, &registers, &labels, 8)
+                        .map_err(object_error)?.iter().flat_map(|code| code.to_vec()).collect();
+                    if bytes.len() == 2 { result.flags |= 1; }
+                    result.sections[output_index].data.extend(bytes);
+                }
+                SectionItem::Directive(directive) if directive.is_data_definition_directive() => {
+                    let mut directive = directive.clone();
+                    let width = match directive.get_name() {
+                        DirectiveName::DWord | DirectiveName::EightByte | DirectiveName::Quad => Some(8),
+                        DirectiveName::Word | DirectiveName::FourByte | DirectiveName::Long => Some(4),
+                        _ => None,
+                    };
+                    if let Some(width) = width {
+                        for (index, value) in directive.get_parameters_mut().iter_mut().enumerate() {
+                            if numeric_value(value).is_some() { continue; }
+                            let (name, addend) = symbolic_value(value)
+                                .ok_or_else(|| object_error(format!("unsupported data address '{value}'")))?;
+                            let symbol = ensure_symbol(&mut result, &mut symbol_indices, &name);
+                            result.relocations.push(NativeRelocation {
+                                section: output_index, offset: offset + (index * width) as u64,
+                                symbol, kind: if width == 8 { object::elf::R_RISCV_64 } else { object::elf::R_RISCV_32 },
+                                addend,
+                            });
+                            *value = "0".to_string();
+                        }
+                    }
+                    match directive.get_name() {
+                        DirectiveName::Byte | DirectiveName::TwoByte | DirectiveName::FourByte
+                        | DirectiveName::EightByte | DirectiveName::Short | DirectiveName::Long
+                        | DirectiveName::Quad | DirectiveName::Half | DirectiveName::Word
+                        | DirectiveName::DWord | DirectiveName::Space | DirectiveName::Zero => {
+                            if directive.get_parameters().iter().any(|value| numeric_value(value).is_none()) {
+                                return Err(object_error("object data directive requires a numeric value or supported address relocation"));
+                            }
+                        }
+                        DirectiveName::Float | DirectiveName::Double => {
+                            if directive.get_parameters().iter().any(|value| value.parse::<f64>().is_err()) {
+                                return Err(object_error("invalid floating-point data value"));
+                            }
+                        }
+                        _ => {}
+                    }
+                    let machine = directive.get_machine_code()
+                        .ok_or_else(|| object_error("unsupported object data directive"))?;
+                    result.sections[output_index].data.extend(machine.to_vec());
+                }
+                SectionItem::Directive(directive) if directive.get_name() == &DirectiveName::Align => {
+                    let size = directive.get_directive_size().map_err(object_error)?;
+                    let end = result.sections[output_index].data.len().checked_add(size)
+                        .ok_or_else(|| object_error("section size overflow"))?;
+                    result.sections[output_index].data.resize(end, 0);
+                }
+                _ => {}
+            }
+        }
+        result.sections[output_index].size = result.sections[output_index].data.len() as u64;
+    }
+    for address in addresses {
+        let destination = symbol_indices.get(&address.destination)
+            .ok_or_else(|| object_error(format!("missing initializer destination '{}'", address.destination)))?;
+        let NativeSymbolDefinition::Section(section, offset) = result.symbols[*destination].definition else {
+            return Err(object_error("initializer destination is not section-relative"));
+        };
+        let offset = offset.checked_add(address.destination_offset)
+            .ok_or_else(|| object_error("initializer offset overflow"))?;
+        if offset.checked_add(8).is_none_or(|end| end > result.sections[section].size) {
+            return Err(object_error("address initializer exceeds its data section"));
+        }
+        let symbol = ensure_symbol(&mut result, &mut symbol_indices, &address.target);
+        result.relocations.retain(|relocation| relocation.section != section || relocation.offset != offset);
+        result.relocations.push(NativeRelocation {
+            section, offset, symbol, kind: object::elf::R_RISCV_64, addend: address.addend,
+        });
+    }
+    write_object(&result)
+}
+
+fn add_local_symbol(
+    object: &mut NativeObject,
+    symbols: &mut BTreeMap<String, usize>,
+    name: String,
+    section: usize,
+    offset: u64,
+) -> Result<(), String> {
+    if symbols.insert(name.clone(), object.symbols.len()).is_some() {
+        return Err(object_error(format!("reserved relocation anchor '{name}' is already defined")));
+    }
+    object.symbols.push(NativeSymbol {
+        name, kind: NativeSymbolKind::Other, local: true, weak: false, size: 0,
+        definition: NativeSymbolDefinition::Section(section, offset),
+    });
+    Ok(())
+}
+
+fn ensure_symbol(object: &mut NativeObject, symbols: &mut BTreeMap<String, usize>, name: &str) -> usize {
+    if let Some(index) = symbols.get(name) { return *index; }
+    let index = object.symbols.len();
+    symbols.insert(name.to_string(), index);
+    object.symbols.push(NativeSymbol {
+        name: name.to_string(), kind: NativeSymbolKind::Other, local: false, weak: false,
+        size: 0, definition: NativeSymbolDefinition::Undefined,
+    });
+    index
+}
+
+pub fn write_object(input: &NativeObject) -> Result<Vec<u8>, String> {
+    let mut output = WritableObject::new(BinaryFormat::Elf, Architecture::Riscv64, Endianness::Little);
+    output.flags = FileFlags::Elf {
+        os_abi: object::elf::ELFOSABI_NONE, abi_version: 0,
+        e_flags: object::elf::FileFlags(input.flags),
+    };
+    let mut sections = Vec::new();
+    for section in &input.sections {
+        if !section.alignment.is_power_of_two() {
+            return Err(object_error("section alignment must be a nonzero power of two"));
+        }
+        let kind = match section.kind {
+            NativeSectionKind::Text => SectionKind::Text,
+            NativeSectionKind::ReadOnly => SectionKind::ReadOnlyData,
+            NativeSectionKind::Data => SectionKind::Data,
+            NativeSectionKind::Bss => SectionKind::UninitializedData,
+        };
+        let index = output.add_section(Vec::new(), section.name.as_bytes().to_vec(), kind);
+        if section.kind == NativeSectionKind::Bss {
+            output.append_section_bss(index, section.size, section.alignment);
+        } else {
+            output.append_section_data(index, &section.data, section.alignment);
+        }
+        sections.push(index);
+    }
+    let mut symbols = Vec::new();
+    for symbol in &input.symbols {
+        let (section, value) = match symbol.definition {
+            NativeSymbolDefinition::Undefined => (SymbolSection::Undefined, 0),
+            NativeSymbolDefinition::Absolute(value) => (SymbolSection::Absolute, value),
+            NativeSymbolDefinition::Section(section, value) => (
+                SymbolSection::Section(*sections.get(section).ok_or_else(|| object_error("invalid symbol section"))?),
+                value,
+            ),
+        };
+        symbols.push(output.add_symbol(Symbol {
+            name: symbol.name.as_bytes().to_vec(), value, size: symbol.size,
+            kind: match symbol.kind {
+                NativeSymbolKind::Function => SymbolKind::Text,
+                NativeSymbolKind::Data => SymbolKind::Data,
+                NativeSymbolKind::Other => SymbolKind::Label,
+            },
+            scope: if symbol.local { SymbolScope::Compilation } else { SymbolScope::Dynamic },
+            weak: symbol.weak, section, flags: SymbolFlags::None,
+        }));
+    }
+    for relocation in &input.relocations {
+        output.add_relocation(
+            *sections.get(relocation.section).ok_or_else(|| object_error("invalid relocation section"))?,
+            Relocation {
+                offset: relocation.offset,
+                symbol: *symbols.get(relocation.symbol).ok_or_else(|| object_error("invalid relocation symbol"))?,
+                addend: relocation.addend,
+                flags: RelocationFlags::Elf { r_type: relocation.kind },
+            },
+        ).map_err(object_error)?;
+    }
+    output.write().map_err(object_error)
+}
+
+pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
+    let input = object::File::parse(bytes).map_err(object_error)?;
+    if input.format() != BinaryFormat::Elf || input.architecture() != Architecture::Riscv64
+        || input.endianness() != Endianness::Little || input.kind() != object::ObjectKind::Relocatable
+    {
+        return Err(object_error("expected a little-endian RV64 ELF ET_REL object"));
+    }
+    let flags = match input.flags() {
+        FileFlags::Elf { e_flags, .. } if e_flags.0 & 6 == 4 && e_flags.0 & !7 == 0 => e_flags.0,
+        _ => return Err(object_error("only the RV64 LP64D object ABI is supported")),
+    };
+    let mut result = NativeObject { sections: Vec::new(), symbols: Vec::new(), relocations: Vec::new(), flags };
+    let mut section_indices = HashMap::new();
+    for section in input.sections() {
+        let kind = match section.kind() {
+            SectionKind::Text => NativeSectionKind::Text,
+            SectionKind::ReadOnlyData | SectionKind::ReadOnlyString => NativeSectionKind::ReadOnly,
+            SectionKind::Data => NativeSectionKind::Data,
+            SectionKind::UninitializedData => NativeSectionKind::Bss,
+            SectionKind::Tls | SectionKind::UninitializedTls =>
+                return Err(object_error("thread-local sections are not supported")),
+            _ => {
+                if matches!(section.flags(), object::SectionFlags::Elf { sh_flags, .. }
+                    if sh_flags.0 & object::elf::SHF_ALLOC.0 != 0)
+                {
+                    return Err(object_error(format!("unsupported allocated section '{}'", section.name().map_err(object_error)?)));
+                }
+                continue;
+            }
+        };
+        if !section.align().is_power_of_two() {
+            return Err(object_error("invalid input section alignment"));
+        }
+        section_indices.insert(section.index(), result.sections.len());
+        result.sections.push(NativeSection {
+            name: section.name().map_err(object_error)?.to_string(), kind,
+            alignment: section.align(), data: section.data().map_err(object_error)?.to_vec(),
+            size: section.size(),
+        });
+    }
+    let mut symbol_indices = HashMap::new();
+    for symbol in input.symbols() {
+        if symbol.kind() == SymbolKind::File { continue; }
+        if let SymbolFlags::Elf { st_info, st_other } = symbol.flags() {
+            if st_info.0 & 15 == object::elf::STT_GNU_IFUNC.0 {
+                return Err(object_error("indirect-function resolver objects are unsupported"));
+            }
+            if !symbol.is_local() && st_other.0 & 3 != object::elf::STV_DEFAULT.0 {
+                return Err(object_error(format!("non-default global visibility is unsupported for '{}'", symbol.name().map_err(object_error)?)));
+            }
+        }
+        let definition = match symbol.section() {
+            object::SymbolSection::Undefined => NativeSymbolDefinition::Undefined,
+            object::SymbolSection::Absolute => NativeSymbolDefinition::Absolute(symbol.address()),
+            object::SymbolSection::Section(section) => {
+                let Some(index) = section_indices.get(&section) else { continue; };
+                NativeSymbolDefinition::Section(*index, symbol.address())
+            }
+            object::SymbolSection::Common => return Err(object_error("common symbols require -fno-common objects")),
+            _ => continue,
+        };
+        symbol_indices.insert(symbol.index(), result.symbols.len());
+        result.symbols.push(NativeSymbol {
+            name: symbol.name().map_err(object_error)?.to_string(),
+            kind: match symbol.kind() {
+                SymbolKind::Text => NativeSymbolKind::Function,
+                SymbolKind::Data => NativeSymbolKind::Data,
+                _ => NativeSymbolKind::Other,
+            },
+            local: symbol.is_local(), weak: symbol.is_weak(), size: symbol.size(), definition,
+        });
+    }
+    for section in input.sections() {
+        let Some(section_index) = section_indices.get(&section.index()) else { continue; };
+        for (offset, relocation) in section.relocations() {
+            let RelocationFlags::Elf { r_type: kind } = relocation.flags() else {
+                return Err(object_error("unsupported relocation encoding"));
+            };
+            if kind == object::elf::R_RISCV_NONE || kind == object::elf::R_RISCV_RELAX { continue; }
+            if relocation.has_implicit_addend() {
+                return Err(object_error("RISC-V input requires explicit RELA addends"));
+            }
+            let symbol = match relocation.target() {
+                RelocationTarget::Symbol(index) => *symbol_indices.get(&index)
+                    .ok_or_else(|| object_error("relocation refers to an unsupported symbol section"))?,
+                RelocationTarget::Section(index) => {
+                    let section = *section_indices.get(&index)
+                        .ok_or_else(|| object_error("relocation refers to an unsupported section"))?;
+                    let index = result.symbols.len();
+                    result.symbols.push(NativeSymbol {
+                        name: String::new(), kind: NativeSymbolKind::Other, local: true, weak: false,
+                        size: 0, definition: NativeSymbolDefinition::Section(section, 0),
+                    });
+                    index
+                }
+                _ => return Err(object_error("unsupported relocation target")),
+            };
+            result.relocations.push(NativeRelocation {
+                section: *section_index, offset, symbol, kind, addend: relocation.addend(),
+            });
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_reader_rejects_visibility_and_resolver_semantics_it_cannot_preserve() {
+        for (kind, visibility, diagnostic) in [
+            (object::elf::STT_FUNC, object::elf::STV_PROTECTED, "non-default global visibility"),
+            (object::elf::STT_GNU_IFUNC, object::elf::STV_DEFAULT, "indirect-function resolver"),
+        ] {
+            let mut file = WritableObject::new(BinaryFormat::Elf, Architecture::Riscv64, Endianness::Little);
+            file.flags = FileFlags::Elf {
+                os_abi: object::elf::ELFOSABI_NONE, abi_version: 0, e_flags: object::elf::FileFlags(4),
+            };
+            let text = file.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+            file.append_section_data(text, &0x00008067u32.to_le_bytes(), 4);
+            file.add_symbol(Symbol {
+                name: b"unsupported".to_vec(), value: 0, size: 4, kind: SymbolKind::Text,
+                scope: SymbolScope::Dynamic, weak: false, section: SymbolSection::Section(text),
+                flags: SymbolFlags::Elf { st_info: object::elf::STB_GLOBAL | kind, st_other: visibility.into() },
+            });
+            let error = read_object(&file.write().unwrap()).unwrap_err();
+            assert!(error.contains(diagnostic), "{error}");
+        }
+    }
+
+    #[test]
+    fn object_immediate_register_constants_follow_the_native_operand_resolver() {
+        let mut config = CodeGenConfiguration::default();
+        let source = parse_asm(".text\n_start:\n addi a0, x0, x0\n li a7, 93\n ecall\n", &mut config).unwrap();
+        let bytes = compile_relocatable(
+            &source, &HashSet::from(["_start".to_string()]), &[], &mut config,
+        ).unwrap();
+        let parsed = read_object(&bytes).unwrap();
+        assert!(parsed.relocations.is_empty());
+        let text = parsed.sections.iter().find(|section| section.kind == NativeSectionKind::Text).unwrap();
+        assert_eq!(&text.data[..4], &0x00000513u32.to_le_bytes());
+    }
+
+    #[test]
+    fn object_roundtrip_preserves_native_code_exports_and_address_relocations() {
+        let mut config = CodeGenConfiguration::default();
+        let source = parse_asm(
+            ".text\nhelper:\n la a0, shared\n call imported\n ret\n.data\n .align 3\nshared:\n .dword 12\npointer:\n .dword shared+8\n", &mut config,
+        ).unwrap();
+        let bytes = compile_relocatable(
+            &source, &HashSet::from(["helper".to_string(), "shared".to_string()]), &[], &mut config,
+        ).unwrap();
+        let parsed = read_object(&bytes).unwrap();
+        let standard = object::File::parse(&*bytes).unwrap();
+        assert_eq!(standard.symbol_by_name("helper").unwrap().scope(), SymbolScope::Dynamic);
+        assert!(parsed.sections.iter().any(|section| section.kind == NativeSectionKind::Text && section.size >= 16));
+        assert!(parsed.symbols.iter().any(|symbol| symbol.name == "helper" && !symbol.local));
+        assert!(parsed.symbols.iter().any(|symbol| symbol.name == "pointer" && symbol.local));
+        assert!(parsed.symbols.iter().any(|symbol| symbol.name == "imported" && symbol.definition == NativeSymbolDefinition::Undefined));
+        assert!(parsed.relocations.iter().any(|relocation| {
+            relocation.kind == object::elf::R_RISCV_64 && relocation.addend == 8
+                && parsed.symbols[relocation.symbol].name == "shared"
+        }));
+        assert!(parsed.relocations.iter().any(|relocation| relocation.kind == object::elf::R_RISCV_PCREL_HI20));
+        let rewritten = write_object(&parsed).unwrap();
+        assert_eq!(read_object(&rewritten).unwrap().relocations.len(), parsed.relocations.len());
+        assert!(read_object(&bytes[..bytes.len() / 2]).is_err());
+    }
+}
