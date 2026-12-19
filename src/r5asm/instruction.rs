@@ -214,6 +214,8 @@ pub struct Instruction {
     pub(super) label_virtual_address : u32,   // this field be store imm or offset, it consolidate the value for machine code based on inc type
     pub(super) source_ranges: InstructionSourceRanges,
     pub(super) zc_target_bytes: Option<u8>,
+    pub(crate) symbolic_branch_target: Option<String>,
+    pub(crate) far_jump_scratch: Option<String>,
 
     pub (super) is_generate : bool,
     external_symbol : ExternalSymbol,
@@ -2360,6 +2362,8 @@ impl Instruction {
             label_virtual_address : 0,
             source_ranges: InstructionSourceRanges::default(),
             zc_target_bytes: None,
+            symbolic_branch_target: None,
+            far_jump_scratch: None,
             is_generate : true,
             external_symbol : String::new(),
         }
@@ -2546,6 +2550,16 @@ impl Instruction {
         }
     }
 
+    pub(crate) fn is_pc_relative_branch_or_jump(&self) -> bool {
+        if matches!(self.inc_type, InstructionTypes::B | InstructionTypes::J) {
+            return true;
+        }
+        matches!(
+            self.get_op_code(),
+            Ok(OpCode::Cj | OpCode::Cjal | OpCode::Cbeqz | OpCode::Cbnez)
+        )
+    }
+
     /// get imm value from imm string, if imm is label, then get label's address, 
     /// if imm is register, then get register's value
     pub fn get_imm_value(&self, labels:&LabelOffsetTable, regs:&Register, external_symbols: &Vec<ExternalLabel>, current_offset:usize) -> Result<u32, AsmError> {
@@ -2558,6 +2572,16 @@ impl Instruction {
                     let symbol_value = symbol.get_value();
                     let v = symbol_value.get_address().map(|v| v as u32);  //just to check if address is available
                     if let Some(addr) = v {
+                        if self.rel_fun.is_none() && self.is_pc_relative_branch_or_jump() {
+                            let disp = addr as i64 - current_offset as i64;
+                            if self.inc_type == InstructionTypes::J && !Self::is_within_1m(disp) {
+                                return Err(AsmError::ConversionFailed(
+                                    (file!(), line!()).into(),
+                                    format!("'jal' displacement {disp} out of aligned 21-bit range [-1048576, 1048574]"),
+                                ));
+                            }
+                            return Ok(disp as u32);
+                        }
                         return self.process_rel_fun(addr, pc);
                     } else {
                         let msg = format!("external symbol '{imm_str}' is not resolved to a PLT address");
@@ -2575,6 +2599,28 @@ impl Instruction {
                     let imm_address = self.get_imm_from_str(labels, regs, current_offset)?;
                     self.process_rel_fun(imm_address, pc)
                 }
+            }
+            else if self.is_pc_relative_branch_or_jump() {
+                if let Some(imm_str) = self.imm.as_ref().and_then(|x| x.to_string_option()) {
+                    if !imm_str.is_empty() && labels.contains_key(&imm_str) {
+                        let target_va = labels.get_offset(&imm_str, current_offset, None).ok_or_else(|| {
+                            AsmError::NoFound(
+                                (file!(), line!()).into(),
+                                format!("cannot get label '{imm_str}' address from label table"),
+                            )
+                        })?;
+                        let disp = target_va as i64 - current_offset as i64;
+                        if self.inc_type == InstructionTypes::J && !Self::is_within_1m(disp) {
+                            return Err(AsmError::ConversionFailed(
+                                (file!(), line!()).into(),
+                                format!("'jal' displacement {disp} out of aligned 21-bit range [-1048576, 1048574]"),
+                            ));
+                        }
+                        return Ok(disp as u32);
+                    }
+                }
+                let disp = self.get_imm_asi64_from_str(labels, regs, current_offset)?;
+                Ok(disp as u32)
             }
             else {
                 let imm_address = self.get_imm_asi64_from_str(labels, regs, current_offset)?;
