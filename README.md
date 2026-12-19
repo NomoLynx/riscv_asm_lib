@@ -106,6 +106,40 @@ let program = parse_asm(src, &mut config).expect("assembly failed");
 
 The assembler supports building more than one assembly source file through `ASMSolution` and INI-based project configuration.
 
+Source-language frontends can also use `load_asm_source` to load each generated
+source with its real companion files before linking. On the returned
+`AsmProgram`, `namespace_local_symbols` qualifies private labels and aliases
+without changing string data, `remove_source_externs` removes references resolved
+by other units, and `append_link_unit` combines sections before final layout.
+`build_asm_program` then runs the normal native assembly/link pipeline. These
+source-program APIs are not relocatable-object or static-archive support.
+
+### Relocatable objects and reusable C libraries
+
+[The object module](src/r5asm/object_file.rs) uses native assembler encodings
+and the `object` crate's ELF container reader/writer to emit genuine RV64 LP64D
+`ET_REL` objects. It preserves sections/alignment, local versus public symbols,
+PC-relative high/low pairs, calls/jumps/branches, and supported absolute data
+relocations. Unsupported inputs are errors, not source-bundle fallbacks.
+
+[The object linker](src/r5asm/object_linker.rs) applies relocations and reuses
+the native ELF writer for executables.
+[Static archives](src/r5asm/static_archive.rs) are deterministic standard `ar`
+files with a GNU/SysV symbol index and dependency-driven member extraction.
+[Dynamic linking](src/r5asm/shared_object.rs) emits PIC shared objects and
+separate dynamic executables with eager GOT/PLT binding, public function/data
+symbols, SONAME/NEEDED metadata, and standard loader relocations. Static/private
+symbols are not exported; executable data definitions can interpose.
+
+The C CLI is in sibling `test_code_data/tooling/cbuild`. It exposes `-c`,
+`--static-lib`, `--shared`, `--soname`, and `.o`/`.a`/`.so` input linking. These
+paths preserve the current C backend's caller-owned frame/argument convention;
+standard ELF containers alone do not certify another compiler's C ABI.
+The initial supported object profile is little-endian RV64 LP64D. TLS, common
+symbols, indirect-function resolvers, non-default global visibility, other relocation kinds, and dynamic
+address sequences outside the supported compiler-emitted pairs are rejected.
+Existing `.s`/`.rvsln` builds and their output conventions are unchanged.
+
 The direct single-file build path remains available, and the project also exposes dedicated initialization entry points for INI-driven flows.
 
 Example `project.ini`:

@@ -537,6 +537,10 @@ impl Directive {
         &self.parameters
     }
 
+    pub(crate) fn get_parameters_mut(&mut self) -> &mut [String] {
+        &mut self.parameters
+    }
+
     /// true when the directive defines raw data bytes and should stay in data-like sections.
     pub fn is_data_definition_directive(&self) -> bool {
         matches!(

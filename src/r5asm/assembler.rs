@@ -321,7 +321,10 @@ fn merge_csv_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, c
 /// build the asm file to get output file, file_path is the input file, output_file_name is the output file name
 /// for general build, please use [`build_asm_solution`] instead, which will handle data file and data folder automatically
 pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
-    run_stage("asm.build", || build_asm_inner(file_path, output_file_name, config))
+    run_stage("asm.build", || {
+        let mut ast = load_asm_source_inner(file_path, Some(output_file_name), config)?;
+        build_asm_program(&mut ast, output_file_name, config)
+    })
         .map_err(|error| error.with_context(format!(
             "Cannot assemble '{file_path}' to '{output_file_name}'",
         )))
@@ -338,7 +341,17 @@ pub fn build_asm_with_reporter(
     build_asm(file_path, output_file_name, config)
 }
 
-fn build_asm_inner(file_path: &str, output_file_name: &str, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
+/// Assemble and link a source program after all translation units have been combined.
+pub fn build_asm_program(ast: &mut AsmProgram, output_file_name: &str, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
+    assemble_program_to_file(ast, output_file_name, config)
+}
+
+/// Load a source and its real companion files without assigning final addresses.
+pub fn load_asm_source(file_path: &str, config: &mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
+    load_asm_source_inner(file_path, None, config)
+}
+
+fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config: &mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
     let source = run_stage("asm.read", || {
         std::fs::read_to_string(file_path)
             .map_err(|error| AsmError::io_error("read assembly", file_path, error))
@@ -354,7 +367,7 @@ fn build_asm_inner(file_path: &str, output_file_name: &str, config: &mut CodeGen
             false
         };
 
-    let mut ast = if is_data_md_file_exist {
+    let ast = if is_data_md_file_exist {
         let mut input = String::default();
 
         //merge the .md file
@@ -446,7 +459,7 @@ fn build_asm_inner(file_path: &str, output_file_name: &str, config: &mut CodeGen
 
         if let Some(reporter) = current_reporter() {
             reporter.snapshot("asm-merged.s", &input);
-        } else {
+        } else if let Some(output_file_name) = output_file_name {
             let temp_path = std::path::Path::new(output_file_name)
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -461,7 +474,7 @@ fn build_asm_inner(file_path: &str, output_file_name: &str, config: &mut CodeGen
             parse_asm(&source, config)?
     };
 
-    assemble_program_to_file(&mut ast, output_file_name, config)
+    Ok(ast)
 }
 
 /// build asm snippet from input string, it will parse the input and generate binary code

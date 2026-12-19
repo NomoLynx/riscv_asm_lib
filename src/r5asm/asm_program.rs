@@ -2340,9 +2340,162 @@ impl AsmProgram {
         self.sections.append(&mut asm.sections)
     }
 
+    /// Append an independently compiled source before layout and relaxation.
+    pub fn append_link_unit(&mut self, other: &mut Self) {
+        for mut section in other.sections.drain(..) {
+            if let Some(existing) = self.sections.iter_mut()
+                .find(|existing| existing.get_section_type() == section.get_section_type())
+            {
+                existing.get_all_items_mut().append(section.get_all_items_mut());
+            } else {
+                self.sections.push(section);
+            }
+        }
+        self.options.append(&mut other.options);
+    }
+
+    /// Qualify source-local labels and aliases, preserving exported C identities.
+    pub fn namespace_local_symbols(
+        &mut self,
+        namespace: &str,
+        exported: &HashSet<String>,
+    ) -> HashMap<String, String> {
+        let mut renames = HashMap::new();
+        for section in &self.sections {
+            for item in section.get_all_items() {
+                let name = item.get_label().cloned().or_else(|| {
+                    item.get_directive().and_then(|d| d.get_equ()).map(|(name, _)| name.clone())
+                });
+                if let Some(name) = name.filter(|name| !exported.contains(name)) {
+                    renames.insert(name.clone(), format!("{namespace}_{name}"));
+                }
+            }
+        }
+        for section in &mut self.sections {
+            for item in section.get_all_items_mut() {
+                let rewritten = match item.get_item() {
+                    SectionItem::Lable(label) => SectionItem::Lable(
+                        renames.get(label).cloned().unwrap_or_else(|| label.clone())
+                    ),
+                    SectionItem::Instruction(instruction) => {
+                        let mut instruction = instruction.clone();
+                        if let Some(value) = instruction.get_imm().and_then(|imm| imm.get_value()) {
+                            instruction.set_imm_value(&Self::rewrite_source_symbols(&value, &renames));
+                        }
+                        SectionItem::Instruction(instruction)
+                    }
+                    SectionItem::Directive(directive) => {
+                        let mut rewritten = directive.clone();
+                        if !matches!(directive.get_name(),
+                            DirectiveName::String | DirectiveName::ASCIIZ | DirectiveName::File
+                            | DirectiveName::Ident | DirectiveName::Attribute | DirectiveName::Option)
+                        {
+                            for (index, parameter) in rewritten.get_parameters_mut().iter_mut().enumerate() {
+                                if index > 0 && directive.get_name() == &DirectiveName::Type {
+                                    continue;
+                                }
+                                *parameter = Self::rewrite_source_symbols(parameter, &renames);
+                            }
+                        }
+                        SectionItem::Directive(rewritten)
+                    }
+                };
+                *item = SectionItem2::new(item.get_offset(), rewritten);
+            }
+            section.create_label_and_offset_table();
+        }
+        renames
+    }
+
+    /// Referenced identifiers in operands, excluding declarations and quoted data.
+    pub fn source_symbol_references(&self) -> HashSet<String> {
+        let mut references = HashSet::new();
+        for section in &self.sections {
+            for item in section.get_all_items() {
+                if let Some(instruction) = item.get_inc() {
+                    if let Some(value) = instruction.get_imm().and_then(|imm| imm.get_value()) {
+                        Self::visit_source_symbols(&value, |_, name| { references.insert(name.to_string()); });
+                    }
+                } else if let Some(directive) = item.get_directive() {
+                    if directive.is_extern() || directive.get_global_label().is_some()
+                        || matches!(directive.get_name(),
+                            DirectiveName::Type | DirectiveName::Size | DirectiveName::String
+                            | DirectiveName::ASCIIZ | DirectiveName::File | DirectiveName::Ident
+                            | DirectiveName::Attribute | DirectiveName::Option)
+                    {
+                        continue;
+                    }
+                    let skip = usize::from(directive.get_equ().is_some());
+                    for parameter in directive.get_parameters().iter().skip(skip) {
+                        Self::visit_source_symbols(parameter, |_, name| { references.insert(name.to_string()); });
+                    }
+                }
+            }
+        }
+        references
+    }
+
+    pub fn remove_source_externs(&mut self, resolved_or_unused: &HashSet<String>) {
+        for section in &mut self.sections {
+            section.get_all_items_mut().retain(|item| {
+                !item.get_external_label().is_some_and(|name| resolved_or_unused.contains(name))
+            });
+        }
+    }
+
     /// get all sections in the program
     pub fn get_sections(&self) -> &Vec<Section> {
         &self.sections
+    }
+
+    fn visit_source_symbols(input: &str, mut visit: impl FnMut(usize, &str)) {
+        let mut chars = input.char_indices().peekable();
+        while let Some((start, ch)) = chars.next() {
+            if ch == '"' || ch == '\'' {
+                while let Some((_, next)) = chars.next() {
+                    if next == '\\' {
+                        chars.next();
+                    } else if next == ch {
+                        break;
+                    }
+                }
+            } else if ch.is_ascii_digit() {
+                while chars.peek().is_some_and(|(_, next)| next.is_ascii_alphanumeric() || matches!(next, '_' | '.')) {
+                    chars.next();
+                }
+            } else if ch.is_ascii_alphabetic() || matches!(ch, '_' | '.' | '$') {
+                let mut end = start + ch.len_utf8();
+                while let Some(&(offset, next)) = chars.peek() {
+                    if next.is_ascii_alphanumeric() || matches!(next, '_' | '.' | '$') {
+                        chars.next();
+                        end = offset + next.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if !input[..start].ends_with('%') {
+                    visit(start, &input[start..end]);
+                }
+            }
+        }
+    }
+
+    fn rewrite_source_symbols(input: &str, renames: &HashMap<String, String>) -> String {
+        let mut replacements = Vec::new();
+        Self::visit_source_symbols(input, |start, name| {
+            if let Some(replacement) = renames.get(name) {
+                replacements.push((start, start + name.len(), replacement.as_str()));
+            }
+        });
+        let mut result = String::new();
+        let mut start = 0;
+        for (from, to, replacement) in replacements {
+            result.push_str(&input[start..from]);
+            result.push_str(replacement);
+            start = to;
+        }
+        result.push_str(&input[start..]);
+        result
     }
 
     /// get all sections with type TEXT
@@ -2364,6 +2517,30 @@ impl AsmProgram {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn source_link_qualifies_labels_aliases_and_expressions_but_not_strings() {
+            let mut config = CodeGenConfiguration::default();
+            let mut program = crate::r5asm::assembler::parse_asm(
+                ".text\npublic_fn:\n la a0, local\n ret\nfunction:\n ret\n .type function, @function\n.data\nlocal:\n .dword local+8\n .asciz \"local\"\n .equ alias, 4\n",
+                &mut config,
+            ).unwrap();
+            let renames = program.namespace_local_symbols(
+                "__tu1", &HashSet::from(["public_fn".to_string()]),
+            );
+            assert_eq!(renames.get("local").map(String::as_str), Some("__tu1_local"));
+            assert_eq!(renames.get("alias").map(String::as_str), Some("__tu1_alias"));
+            let emitted = program.sections.iter().flat_map(|section| section.get_all_items())
+                .map(|item| item.get_item().generate_code_string()).collect::<Vec<_>>().join("\n");
+            assert!(emitted.contains("__tu1_local+8"), "{emitted}");
+            assert!(emitted.contains("\"local\""), "{emitted}");
+            assert!(emitted.contains("public_fn:"), "{emitted}");
+            assert!(program.source_symbol_references().contains("__tu1_local"));
+            let type_directive = program.sections.iter().flat_map(|section| section.get_all_items())
+                .filter_map(|item| item.get_directive())
+                .find(|directive| directive.get_name() == &DirectiveName::Type).unwrap();
+            assert_eq!(type_directive.get_parameters(), &["__tu1_function".to_string(), "@function".to_string()]);
+        }
 
         fn first_text_instruction_name(program: &AsmProgram) -> String {
             program
