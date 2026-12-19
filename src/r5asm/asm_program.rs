@@ -1635,7 +1635,7 @@ impl AsmProgram {
             )?;
         }
 
-        diagnostics::artifact("linker.md", || super::elf_file::traits::to_markdown_trait::ToMarkdown::to_markdown(&elf_file).into_bytes());
+        Self::record_linker_artifacts(&elf_file);
         Ok(elf_file)
     }
 
@@ -1720,20 +1720,18 @@ impl AsmProgram {
         section_structure.update();
         elf_file <<= &section_structure;
 
-        diagnostics::artifact("linker.md", || super::elf_file::traits::to_markdown_trait::ToMarkdown::to_markdown(&elf_file).into_bytes());
+        Self::record_linker_artifacts(&elf_file);
         Ok(elf_file)
     }
 
-    fn write_linker_debug(elf_file: &ElfFile) -> Result<(), AsmError> {
+    fn record_linker_artifacts(elf_file: &ElfFile) {
+        use super::elf_file::traits::ToMarkdown;
+        diagnostics::artifact("linker.md", || elf_file.to_markdown().into_bytes());
         if let Some(reporter) = current_reporter() {
             if reporter.trace_enabled() {
-                let markdown = super::elf_file::traits::ToMarkdown::to_markdown(elf_file);
+                let markdown = elf_file.to_markdown();
                 reporter.snapshot("asm-linker.md", &markdown);
             }
-            Ok(())
-        } else {
-            elf_file.save_md_file("linker_debug.md")
-                .map_err(|error| AsmError::io_error("write linker debug file", "linker_debug.md", error))
         }
     }
 
