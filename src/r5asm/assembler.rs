@@ -1,4 +1,5 @@
 use core_utils::filesystem::*;
+use core_utils::diagnostics::{current_reporter, run_stage, Reporter};
 use parser_lib::csv::parse_csv_file;
 use parser_lib::mermaid_flow::parse_flowchart_from_path;
 use parser_lib::mermaid_state::parse_state_graph;
@@ -46,29 +47,23 @@ pub fn parse_asm_use_default_config(input:&str) -> Result<AsmProgram, AsmError> 
 }
 
 pub fn parse_asm(input:&str, config:&mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
+    run_stage("asm.parse", || parse_asm_inner(input, config))
+}
+
+fn parse_asm_inner(input: &str, config: &mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
     let mut pairs = R5AsmParser::parse(Rule::asm_prog, input).map_err(|e| {
         let line = pest_error_to_line(&e) as u32;
         let err_str = format!("Assembler Parsing error: {e} @ {line}");
-        error_string(err_str.clone());
         AsmError::GeneralError((file!(), line).into(), format!("error: {err_str}"))
     })?;
 
     if let Some(pair) = pairs.find(|n| n.as_str().len() == input.len()) {
         let _line_index_guard = super::instruction::push_active_line_index(input);
-        let prog_r = AsmProgram::from_pair(&pair, config);
-        match prog_r {
-            Ok(prog) => {
-                prog.validate_section_semantics()?;
-                Ok(prog)
-            }
-            Err(_e) => {
-                error_str("cannot get program from Rule::START");
-                Err(AsmError::ParsingConversionError((file!(), line!()).into(), format!("cannot get program from Rule::START")) )
-            }
-        }
+        let prog = AsmProgram::from_pair(&pair, config)?;
+        prog.validate_section_semantics()?;
+        Ok(prog)
     }
     else {
-        error_string(format!("Error: {} at {}", "does not catch all string", input.to_owned()));
         debug_string(format!("input: {}\r\nParsed: {:#?}", input, pairs));
         let count = pairs.count();
         debug_string(format!("Pairs count = {count}\r\n"));                
@@ -147,24 +142,62 @@ pub fn build_asm_solution_to_file(
     config: &mut CodeGenConfiguration,
     output_file_name: &str,
 ) -> Result<(), AsmError> {
-    if asm_solution.has_multiple_source_files() {
-        let input = asm_solution.get_combined_source();
-        let mut ast = parse_asm(&input, config)?;
-        ast.second_round(config)?;
-        ast.third_round()?;
-        ast.link_to_bin(output_file_name, config)?;
-    } else {
-        build_asm(&asm_solution.get_main_file_name(), output_file_name, config)?;
-    }
+    run_stage("asm.build_solution", || {
+        if asm_solution.has_multiple_source_files() {
+            let input = asm_solution.get_combined_source();
+            let mut ast = parse_asm(&input, config)?;
+            assemble_program_to_file(&mut ast, output_file_name, config)?;
+        } else {
+            build_asm(&asm_solution.get_main_file_name(), output_file_name, config)?;
+        }
 
-    output_string(format!("built asm file: {}", output_file_name));
-    Ok(())
+        output_string(format!("built asm file: {}", output_file_name));
+        Ok::<_, AsmError>(())
+    }).map_err(|error| error.with_context(format!(
+        "Cannot build assembly solution '{}' to '{output_file_name}'",
+        asm_solution.get_main_file_name(),
+    )))
+}
+
+/// Build to an explicit output using a compilation reporter. The caller publishes errors.
+pub fn build_asm_solution_to_file_with_reporter(
+    asm_solution: &ASMSolution,
+    config: &mut CodeGenConfiguration,
+    output_file_name: &str,
+    reporter: &Reporter,
+) -> Result<(), AsmError> {
+    let _entered = reporter.enter();
+    build_asm_solution_to_file(asm_solution, config, output_file_name)
 }
 
 /// build asm solution which contains one or more source files plus optional data files
 pub fn build_asm_solution(asm_solution:&ASMSolution, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
     let output_file_name = asm_solution.get_output_file_name_with_linker_config(config.get_linker_config());
     build_asm_solution_to_file(asm_solution, config, &output_file_name)
+}
+
+/// Build a solution using a compilation reporter without changing legacy logging configuration.
+pub fn build_asm_solution_with_reporter(
+    asm_solution: &ASMSolution,
+    config: &mut CodeGenConfiguration,
+    reporter: &Reporter,
+) -> Result<(), AsmError> {
+    let _entered = reporter.enter();
+    build_asm_solution(asm_solution, config)
+}
+
+fn assemble_program_to_file(
+    ast: &mut AsmProgram,
+    output_file_name: &str,
+    config: &mut CodeGenConfiguration,
+) -> Result<(), AsmError> {
+    run_stage("asm.rounds.second", || ast.second_round(config))?;
+    run_stage("asm.rounds.third", || ast.third_round())?;
+    run_stage("asm.link", || ast.link_to_bin(output_file_name, config))?;
+    if let Some(reporter) = current_reporter() {
+        reporter.artifact("elf", output_file_name);
+    }
+    Ok(())
 }
 
 /// Build an assembly file or solution based on the input file.
@@ -213,7 +246,7 @@ fn merge_json_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, 
     let files = get_files_in_folder(&folder, ASM_JSON_FILE_EXTENSION);
     for file in files {
         let data = json_file_to_asm_data_code(&file)
-            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("json file to asm code wrong")))?;
+            .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Cannot convert JSON data '{file}' to assembly: {error:?}")))?;
         input.push_str(& format!("{input}\r\n\r\n{data}"));
         let mut part1 = parse_asm(&data, config)?;
         part0.merge(&mut part1);
@@ -230,7 +263,7 @@ fn merge_ini_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, c
     let files = get_files_in_folder(&folder, ASM_INI_FILE_EXTENSION);
     for file in files {
         let data = ini_file_to_asm_data_code(&file)
-            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("ini file to asm code wrong")))?;
+            .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Cannot convert INI data '{file}' to assembly: {error:?}")))?;
         input.push_str(& format!("{input}\r\n\r\n{data}"));
         let mut part1 = parse_asm(&data, config)?;
         part0.merge(&mut part1);
@@ -288,15 +321,29 @@ fn merge_csv_files(file_path:&str, input: &mut String, part0: &mut AsmProgram, c
 /// build the asm file to get output file, file_path is the input file, output_file_name is the output file name
 /// for general build, please use [`build_asm_solution`] instead, which will handle data file and data folder automatically
 pub fn build_asm(file_path:&str, output_file_name:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
-    let mut ast = load_asm_source_inner(file_path, Some(output_file_name), config)?;
-    build_asm_program(&mut ast, output_file_name, config)
+    run_stage("asm.build", || {
+        let mut ast = load_asm_source_inner(file_path, Some(output_file_name), config)?;
+        build_asm_program(&mut ast, output_file_name, config)
+    })
+        .map_err(|error| error.with_context(format!(
+            "Cannot assemble '{file_path}' to '{output_file_name}'",
+        )))
+}
+
+/// Build an assembly file using a compilation reporter. Errors are returned, not published.
+pub fn build_asm_with_reporter(
+    file_path: &str,
+    output_file_name: &str,
+    config: &mut CodeGenConfiguration,
+    reporter: &Reporter,
+) -> Result<(), AsmError> {
+    let _entered = reporter.enter();
+    build_asm(file_path, output_file_name, config)
 }
 
 /// Assemble and link a source program after all translation units have been combined.
 pub fn build_asm_program(ast: &mut AsmProgram, output_file_name: &str, config: &mut CodeGenConfiguration) -> Result<(), AsmError> {
-    ast.second_round(config)?;
-    ast.third_round()?;
-    ast.link_to_bin(output_file_name, config)
+    assemble_program_to_file(ast, output_file_name, config)
 }
 
 /// Load a source and its real companion files without assigning final addresses.
@@ -305,6 +352,10 @@ pub fn load_asm_source(file_path: &str, config: &mut CodeGenConfiguration) -> Re
 }
 
 fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config: &mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
+    let source = run_stage("asm.read", || {
+        std::fs::read_to_string(file_path)
+            .map_err(|error| AsmError::io_error("read assembly", file_path, error))
+    })?;
     //check if has md data file or data folder
     let is_data_md_file_exist = if let Some((folder, file)) = get_additional_file_and_folder(file_path) {
             let containing_folder = get_file_containing_folder(file_path).unwrap();
@@ -320,10 +371,14 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
         let mut input = String::default();
 
         //merge the .md file
-        let mut part0 = parse_asm(&read_file_to_string(file_path), config)?;
+        let mut part0 = parse_asm(&source, config)?;
 
-        if let Ok(data) = read_data_md(file_path, true) {
-            input = format!("{}\r\n\r\n{}", read_file_to_string(file_path), data);
+        if let Some(data_path) = get_related_data_file(file_path) {
+            let data = read_data_md(&data_path, false).map_err(|error| {
+                AsmError::GeneralError((file!(), line!()).into(),
+                    format!("Cannot read assembly data '{data_path}': {error:?}"))
+            })?;
+            input = format!("{}\r\n\r\n{}", source, data);
             
             let mut part1 = parse_asm(&data, config)?;
             part0.merge(&mut part1);
@@ -353,9 +408,9 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
                     [CompileFileAction::TreeArray] => {
                         // parse flowchart from file
                         let flowchart = parse_flowchart_from_path(&file)
-                            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to parse flowchart from file")))?;
+                            .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to parse flowchart '{file}': {error:?}")))?;
                         let flow_asm = FlowchartAsm::from_flowchart(&flowchart)
-                            .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to convert flowchart to flowchartAsm")))?;
+                            .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Failed to convert flowchart '{file}' to assembly: {error:?}")))?;
                         let asm_code = flow_asm.to_asm_data_section_code(& config.into())?;
                         let mut part1 = parse_asm(&asm_code, config)?;
                         part0.merge(&mut part1);
@@ -367,8 +422,8 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
                 }
             }
             else {
-                let file_content = read_file_content(&file)
-                                            .map_err(|_| AsmError::IOError)?;
+                let file_content = std::fs::read_to_string(&file)
+                    .map_err(|error| AsmError::io_error("read Mermaid data", &file, error))?;
                 if let Ok(state) = parse_state_graph(&file_content) {
                     let data = from_state1_to_asm(&state)?;
                     let mut part1 = parse_asm(&data, config)?;
@@ -376,7 +431,7 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
                 }
                 else if parser_lib::mermaid_packet::parse_str(&file_content).is_ok() {
                     let data = generate_equ_statements_from_packet(&file)
-                        .map_err(|e| AsmError::GeneralError((file!(), line!()).into(), format!("packet file to asm code wrong: {e:?}")))?;
+                        .map_err(|e| AsmError::GeneralError((file!(), line!()).into(), format!("Cannot convert packet '{file}' to assembly: {e:?}")))?;
                     let data_str = format!(".data\r\n{}", data.join("\r\n"));
                     input = format!("{input}\r\n\r\n{}", data_str);
                     let mut part1 = parse_asm(&data_str, config)?;
@@ -390,11 +445,11 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
         let files = get_files_in_folder(&folder, ASM_MARKDOWN_FILE_EXTENSION2);
         for file in files {
             let md_file = load_md_file(&file)
-                                    .map_err(|x| AsmError::GeneralError((file!(), line!()).into(), format!("{x:?}")))?;
+                                    .map_err(|x| AsmError::GeneralError((file!(), line!()).into(), format!("Cannot load Markdown data '{file}': {x:?}")))?;
             let tables = md_file.get_tables();
             for table in tables {
                 let data = get_equ_asm_statements_from_md_table(&table, &md_file, MDTableOffsetOrder::RowFirst)
-                                                .map_err(|_| AsmError::GeneralError((file!(), line!()).into(), format!("mkd file to asm code wrong")))?;
+                                                .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Cannot convert Markdown data '{file}' to assembly: {error:?}")))?;
                 let data_str = format!(".data\r\n{}", data.join("\r\n"));
                 input = format!("{input}\r\n\r\n{}", data_str);
                 let mut part1 = parse_asm(&data_str, config)?;
@@ -402,7 +457,9 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
             }
         }
 
-        if let Some(output_file_name) = output_file_name {
+        if let Some(reporter) = current_reporter() {
+            reporter.snapshot("asm-merged.s", &input);
+        } else if let Some(output_file_name) = output_file_name {
             let temp_path = std::path::Path::new(output_file_name)
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -414,8 +471,7 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
         part0
     }
     else {
-            let input = read_file_to_string(file_path);
-            parse_asm(input.as_str(), config)?
+            parse_asm(&source, config)?
     };
 
     Ok(ast)
@@ -427,6 +483,212 @@ mod tests {
     use std::path::Path;
 
 use super::*;
+    use core_utils::diagnostics::{CompilationMetadata, CompilationSession, Outcome, ReportingOptions};
+    use crate::r5asm::asm_solution::FileObject;
+
+    struct ReportingDirectory(std::path::PathBuf);
+
+    impl ReportingDirectory {
+        fn new(name: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!(
+                "reporting-{name}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ));
+            std::fs::create_dir_all(&directory).unwrap();
+            Self(directory)
+        }
+
+        fn session(&self) -> CompilationSession {
+            self.session_with_trace(false)
+        }
+
+        fn session_with_trace(&self, trace: bool) -> CompilationSession {
+            CompilationSession::new(
+                CompilationMetadata::default(),
+                ReportingOptions {
+                    directory: Some(self.0.join("reports")),
+                    console: false,
+                    trace,
+                },
+            ).unwrap()
+        }
+    }
+
+    impl Drop for ReportingDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn reporting_events(session: &CompilationSession, outcome: Outcome) -> String {
+        let summary = session.finish(outcome).unwrap();
+        assert_eq!(summary.errors, 0, "the owning frontend publishes diagnostics");
+        std::fs::read_to_string(summary.report_directory.unwrap().join("events.jsonl")).unwrap()
+    }
+
+    #[test]
+    fn reporting_asm_stages_preserve_legacy_binary() {
+        let directory = ReportingDirectory::new("asm-success");
+        let input = directory.0.join("input.s");
+        let legacy_output = directory.0.join("legacy.elf");
+        let reported_output = directory.0.join("reported.elf");
+        std::fs::write(&input, ".text\n_start:\naddi a0, zero, 42\naddi a7, zero, 93\necall\n").unwrap();
+        let mut legacy_config = CodeGenConfiguration::default();
+        let mut reported_config = legacy_config.clone();
+        build_asm(input.to_str().unwrap(), legacy_output.to_str().unwrap(), &mut legacy_config).unwrap();
+
+        let session = directory.session();
+        build_asm_with_reporter(
+            input.to_str().unwrap(),
+            reported_output.to_str().unwrap(),
+            &mut reported_config,
+            &session.reporter(),
+        ).unwrap();
+        assert!(current_reporter().is_none());
+        assert_eq!(std::fs::read(&legacy_output).unwrap(), std::fs::read(&reported_output).unwrap());
+        let events = reporting_events(&session, Outcome::Succeeded);
+        for stage in ["asm.build", "asm.read", "asm.parse", "asm.rounds.second", "asm.rounds.third", "asm.link"] {
+            for kind in ["stage_started", "stage_finished"] {
+                assert_eq!(events.lines().filter(|line| {
+                    line.contains(&format!("\"stage\":\"{stage}\""))
+                        && line.contains(&format!("\"kind\":\"{kind}\""))
+                }).count(), 1, "{stage}/{kind}: {events}");
+            }
+        }
+        assert!(!events.contains("\"kind\":\"diagnostic\""));
+        assert!(events.contains("\"role\":\"elf\""));
+        assert!(!events.contains("\"role\":\"debug_snapshot\""));
+
+        let traced_session = directory.session_with_trace(true);
+        build_asm_with_reporter(
+            input.to_str().unwrap(),
+            reported_output.to_str().unwrap(),
+            &mut CodeGenConfiguration::default(),
+            &traced_session.reporter(),
+        ).unwrap();
+        let trace_directory = traced_session.reporter().directory().unwrap().to_path_buf();
+        let trace_events = reporting_events(&traced_session, Outcome::Succeeded);
+        assert!(trace_events.contains("\"role\":\"debug_snapshot\""));
+        assert!(trace_directory.join("asm-linker.md").is_file());
+    }
+
+    #[test]
+    fn reporting_asm_failures_retain_paths_and_causes_without_publication() {
+        for failure in ["read", "parse", "link"] {
+            let directory = ReportingDirectory::new(failure);
+            let input = directory.0.join("input.s");
+            let output = directory.0.join("output.elf");
+            let cause = match failure {
+                "read" => std::fs::read_to_string(&input).unwrap_err().to_string(),
+                "parse" => {
+                    std::fs::write(&input, "\n\nfn efg {").unwrap();
+                    "expected".to_string()
+                }
+                _ => {
+                    std::fs::write(&input, ".text\n_start:\naddi a0, zero, 42\necall\n").unwrap();
+                    std::fs::create_dir(&output).unwrap();
+                    std::fs::write(&output, "").unwrap_err().to_string()
+                }
+            };
+            let session = directory.session();
+            let error = build_asm_with_reporter(
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                &mut CodeGenConfiguration::default(),
+                &session.reporter(),
+            ).unwrap_err();
+            assert_eq!(error.is_io_error(), failure != "parse", "{error:?}");
+            if failure == "parse" {
+                assert!(error.io_context().is_none(), "{error:?}");
+            } else {
+                let (operation, path, retained_cause) = error.io_context().expect("typed I/O context");
+                let expected_path = if failure == "read" { &input } else { &output };
+                let expected_operation = if failure == "read" { "read assembly" } else { "write ELF" };
+                assert_eq!(operation, expected_operation);
+                assert_eq!(path, expected_path.to_str().unwrap());
+                assert!(retained_cause.ends_with(&cause), "{retained_cause}");
+            }
+            let message = error.get_error_message();
+            assert!(message.contains(input.to_str().unwrap()), "{message}");
+            assert!(message.contains(output.to_str().unwrap()), "{message}");
+            assert!(message.contains(&cause), "{message}");
+            let events = reporting_events(&session, Outcome::Failed);
+            assert!(events.lines().any(|line| {
+                line.contains(&format!("\"stage\":\"asm.{failure}\""))
+                    && line.contains("\"kind\":\"stage_finished\"")
+                    && line.contains("\"outcome\":\"failed\"")
+            }), "{events}");
+            assert!(!events.contains("\"kind\":\"diagnostic\""));
+            assert!(!events.contains("\"severity\":\"error\""), "{events}");
+        }
+    }
+
+    #[test]
+    fn reporting_asm_solution_checked_save_and_multisource_build() {
+        let directory = ReportingDirectory::new("solution");
+        let main = ".text\n_start:\naddi a0, zero, 42\necall\n";
+        let helper = ".text\nhelper:\nret\n";
+        let mut solution = ASMSolution::from_code_string(main);
+        solution.add_source_file(FileObject::new("helper", "s", helper));
+        let session = directory.session();
+        {
+            let _entered = session.reporter().enter();
+            solution.try_save_to_disk(directory.0.to_str().unwrap()).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(directory.0.join("main.s")).unwrap(), main);
+        assert_eq!(std::fs::read_to_string(directory.0.join("helper.s")).unwrap(), helper);
+        let explicit_output = directory.0.join("explicit.elf");
+        let mut explicit_config = CodeGenConfiguration::default();
+        let mut default_config = explicit_config.clone();
+        build_asm_solution_to_file_with_reporter(
+            &solution,
+            &mut explicit_config,
+            explicit_output.to_str().unwrap(),
+            &session.reporter(),
+        ).unwrap();
+        build_asm_solution_with_reporter(&solution, &mut default_config, &session.reporter()).unwrap();
+        assert_eq!(
+            std::fs::read(explicit_output).unwrap(),
+            std::fs::read(directory.0.join("main.elf")).unwrap(),
+        );
+        let events = reporting_events(&session, Outcome::Succeeded);
+        assert!(events.lines().any(|line| {
+            line.contains("\"stage\":\"asm.write_solution\"")
+                && line.contains("\"kind\":\"stage_finished\"")
+                && line.contains("\"outcome\":\"succeeded\"")
+        }));
+        assert_eq!(events.lines().filter(|line| {
+            line.contains("\"stage\":\"asm.parse\"") && line.contains("\"kind\":\"stage_started\"")
+        }).count(), 2);
+    }
+
+    #[test]
+    fn reporting_checked_save_retains_requested_source_write_failure() {
+        let directory = ReportingDirectory::new("save-failure");
+        let blocked = directory.0.join("main.s");
+        std::fs::create_dir(&blocked).unwrap();
+        let cause = std::fs::write(&blocked, "").unwrap_err().to_string();
+        let session = directory.session();
+        let mut solution = ASMSolution::from_code_string(".text\nret\n");
+        let result = {
+            let _entered = session.reporter().enter();
+            solution.try_save_to_disk(directory.0.to_str().unwrap())
+        };
+        let error = result.unwrap_err();
+        assert!(error.is_io_error(), "{error:?}");
+        let (operation, path, retained_cause) = error.io_context().expect("typed I/O context");
+        let legacy_path = format!("{}/main.s", directory.0.display());
+        assert_eq!(operation, "write assembly source");
+        assert_eq!(path, legacy_path);
+        assert_eq!(retained_cause, cause);
+        let events = reporting_events(&session, Outcome::Failed);
+        assert!(events.lines().any(|line| {
+            line.contains("\"stage\":\"asm.write_solution\"")
+                && line.contains("\"outcome\":\"failed\"")
+        }));
+    }
 
     #[test]
     fn pest_error_to_line_reports_source_line_not_offset() {
@@ -642,9 +904,6 @@ pub (crate) fn build_asm_snippet_with_compact(input:&str, parameters:&BuildSnipp
             
             Ok(code_bin)
         }
-        Err(e) => {
-            error_string(format!("asm snippet build error: {e:?}"));
-            Err(e)
-        }
+        Err(e) => Err(e),
     }
 }

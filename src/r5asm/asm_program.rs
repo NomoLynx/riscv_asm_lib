@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use core_utils::filesystem::write_to_file;
+use core_utils::diagnostics::current_reporter;
 use parser_lib::common::pascal;
 use pest::iterators::Pair;
 
@@ -53,6 +53,18 @@ impl parser_lib::expr_lang::ExpressionContextTrait for TextWordContext<'_> {
         };
         i64::try_from(address).ok().map(super::ExprValue::from_i64)
     }
+}
+
+#[derive(Clone)]
+struct TrackedSymbolicBranch {
+    item_idx: usize,
+    label: String,
+    uncompressed_base: Option<Instruction>,
+}
+
+enum BranchWidenAction {
+    WidenTo4B(Instruction, String),
+    ExpandFar(Instruction, String),
 }
 
 impl AsmProgram {
@@ -365,6 +377,128 @@ impl AsmProgram {
         Ok(())
     }
 
+    fn update_all_section_offsets_with_text_base(&mut self, text_base: usize) -> Result<usize, AsmError> {
+        let mut current_text_offset = text_base;
+        for section in self.sections.iter_mut() {
+            if section.get_section_type() == SectionType::Text {
+                section.set_offset(current_text_offset);
+                section.update_offset_checked()?;
+                current_text_offset += section.get_section_length();
+            } else {
+                section.set_offset(0);
+                section.update_item_offset()?;
+            }
+        }
+        Ok(current_text_offset - text_base)
+    }
+
+    fn generate_unified_text_labels(&self) -> LabelOffsetTable {
+        let mut table = LabelOffsetTable::default();
+        let mut seq = 0usize;
+        for section in self.sections.iter().filter(|s| s.get_section_type() == SectionType::Text) {
+            for item in section.get_all_items() {
+                if item.is_label() {
+                    if let Some(label) = item.get_label() {
+                        let related = item.get_related_label().unwrap_or_default();
+                        table.add_entry(label.to_string(), item.get_offset(), seq, &related);
+                        seq += 1;
+                    }
+                } else if let Some(directive) = item.get_directive() {
+                    if let Some(ext) = directive.get_extern_label() {
+                        table.add_entry(ext.to_string(), item.get_offset(), seq, "");
+                        seq += 1;
+                    }
+                }
+            }
+        }
+        table
+    }
+
+    fn has_text_align_above_page(&self) -> bool {
+        self.sections
+            .iter()
+            .filter(|s| s.get_section_type() == SectionType::Text)
+            .flat_map(|s| s.get_all_items().iter())
+            .any(|item| item.get_align().is_some_and(|pow| pow > 12))
+    }
+
+    fn simulate_text_offsets_and_labels(
+        &self,
+        text_base: usize,
+    ) -> Result<(Vec<Vec<usize>>, LabelOffsetTable), AsmError> {
+        let mut table = LabelOffsetTable::default();
+        let mut per_section_offsets = Vec::new();
+        let mut cursor = text_base;
+        let mut seq = 0usize;
+        for section in self.sections.iter().filter(|s| s.get_section_type() == SectionType::Text) {
+            let items = section.get_all_items();
+            let mut offsets = Vec::with_capacity(items.len());
+            for item in items {
+                offsets.push(cursor);
+                if item.is_label() {
+                    if let Some(label) = item.get_label() {
+                        let related = item.get_related_label().unwrap_or_default();
+                        table.add_entry(label.to_string(), cursor, seq, &related);
+                        seq += 1;
+                    }
+                } else if let Some(directive) = item.get_directive() {
+                    if let Some(ext) = directive.get_extern_label() {
+                        table.add_entry(ext.to_string(), cursor, seq, "");
+                        seq += 1;
+                    }
+                }
+                if let Some(align) = item.get_align() {
+                    cursor += super::calculate_padding(cursor as u64, align) as usize;
+                } else {
+                    cursor += item.get_item().get_size()?;
+                }
+            }
+            per_section_offsets.push(offsets);
+        }
+        Ok((per_section_offsets, table))
+    }
+
+    fn compact_branch_fits(inc: &Instruction, disp: i64) -> bool {
+        if (disp & 1) != 0 {
+            return false;
+        }
+        match inc.name.to_ascii_lowercase().as_str() {
+            "c.beqz" | "c.bnez" | "c.bltz" | "c.bgez" => (-256..=254).contains(&disp),
+            "c.j" | "c.jal" => (-2048..=2046).contains(&disp),
+            _ => true,
+        }
+    }
+
+    fn expand_jal_to_far_pair(inc: &Instruction, label: &str) -> Result<Vec<SectionItem2>, AsmError> {
+        let rd = inc.get_r0().map(|r| r.as_str()).unwrap_or("x0");
+        let rd_is_zero = rd.eq_ignore_ascii_case("x0") || rd.eq_ignore_ascii_case("zero");
+        let base_reg = if let Some(ref scratch) = inc.far_jump_scratch {
+            scratch.as_str()
+        } else if rd_is_zero {
+            "t0"
+        } else {
+            rd
+        };
+
+        let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
+        let mut hi = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
+        hi.set_r0_value(base_reg);
+        hi.set_imm_value(label);
+        hi.rel_fun = Some("%pcrel_hi".to_string());
+
+        let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
+        let mut lo = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
+        lo.set_r0_value(if rd_is_zero { "x0" } else { rd });
+        lo.set_r1_value(base_reg);
+        lo.set_imm_value(label);
+        lo.rel_fun = Some("%pcrel_lo".to_string());
+
+        Ok(vec![
+            SectionItem2::new(0, SectionItem::Instruction(hi)),
+            SectionItem2::new(0, SectionItem::Instruction(lo)),
+        ])
+    }
+
     /// perform replace equal value, pseudo code to real inc, and replace label in jal
     pub (crate) fn second_round(&mut self, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
         let optimize_compact = config.get_optimize_to_compact_code() || unsafe { super::OPTIMIZE_TO_COMPACT_CODE };
@@ -378,23 +512,24 @@ impl AsmProgram {
         }
         let equals = self.get_equals();
         let regs = Register::new();
+        let build_target = *config.get_build_target();
+        let va_text_base = (config.get_linker_config().get_effective_virtual_address_start() as usize)
+            .wrapping_add(0x1000);
+
         for section in self.sections.iter_mut() {
             if section.get_section_type() == SectionType::Text {
                 let old_items = std::mem::take(section.get_all_items_mut());
                 let mut new_item_list = Vec::with_capacity(old_items.len());
                 for mut item in old_items {
-                    //replace the equ value
                     Self::replace_equ(&mut item, &equals, config)?;
 
-                    //make pseudo code to real inc
                     if item.is_pseodu_inc() {
                         let new_items = Self::get_inc_from_pseduo(&item)?;
                         new_item_list.extend(new_items);
-                    }
-                    else {
+                    } else {
                         if optimize_compact && config.get_optimize_to_compact_code() {
                             if let Some(inc) = item.get_inc() {
-                                if let Some(new_inc) = inc.convert_to_compact_with_registers(*config.get_build_target(), &regs) {
+                                if let Some(new_inc) = inc.convert_to_compact_with_registers(build_target, &regs) {
                                     item.set_inc(new_inc);
                                 }
                             }
@@ -406,31 +541,28 @@ impl AsmProgram {
 
                 section.set_all_items(new_item_list);
             }
-
-            section.update_item_offset()?;  //update the offset for section item and length for the whole section
         }
+        self.update_all_section_offsets_with_text_base(0)?;
 
-        // replace psuedo inc call and possible for other instruciton which need label value
+        // Optimistically lower internal symbolic `call` / `tail` across the unified `.text` layout
+        // into 1-instruction `jal` (which the fixed-point pass below widens to `auipc + jalr` if > ±1 MiB).
+        let initial_text_labels = self.generate_unified_text_labels();
         for section in self.sections.iter_mut() {
             if section.get_section_type() == SectionType::Text {
-                let labels = section.generate_label_and_offset();
                 let old_items = std::mem::take(section.get_all_items_mut());
                 let mut new_item_list = Vec::with_capacity(old_items.len());
                 for item in old_items {
                     if item.is_pseodu_inc() {
-                        let new_items = Self::get_inc_from_pseudoinc_call(&item, &labels)?;
+                        let new_items = Self::get_inc_from_pseudoinc_call(&item, &initial_text_labels)?;
                         new_item_list.extend(new_items);
-                    }
-                    else {
+                    } else {
                         new_item_list.push(item);
                     }
                 }
-
                 section.set_all_items(new_item_list);
             }
-
-            section.update_item_offset()?;  //update the offset for section item and length for the whole section
         }
+        self.update_all_section_offsets_with_text_base(0)?;
 
         if optimize_compact {
             for section in self.sections.iter_mut().filter(|section| section.get_section_type() == SectionType::Text) {
@@ -461,116 +593,223 @@ impl AsmProgram {
                         continue;
                     }
                     if let Some(inc) = item.get_inc() {
-                        if let Some(compact) = inc.convert_to_compact_with_registers(*config.get_build_target(), &regs) {
+                        if let Some(compact) = inc.convert_to_compact_with_registers(build_target, &regs) {
                             item.set_inc(compact);
                         }
                     }
                 }
-                section.update_item_offset()?;
             }
+            self.update_all_section_offsets_with_text_base(0)?;
         }
 
-        //replace label in jal, this has to be after call because previous code (e.g. call) can modify existing instruction's offset
-        for section in self.sections.iter_mut() {
-            let mut resolved_label_branches: Vec<(usize, String)> = Vec::new();
-            if section.get_section_type() == SectionType::Text {
-                let labels = section.generate_label_and_offset();
-                let old_items = std::mem::take(section.get_all_items_mut());
-                let mut new_item_list = Vec::with_capacity(old_items.len());
-                for item in old_items {
-                    if item.is_inc() {
-                        let label_name = item
-                            .get_inc()
-                            .and_then(|inc| inc.get_imm())
-                            .and_then(|imm| imm.get_value());
-                        let new_items = Self::get_offset_in_jal(&item, &labels)?;
-                        if new_items.is_empty() {
-                            new_item_list.push(item);
-                        }
-                        else if new_items.len() == 1 {
-                            let mut new_item = new_items.into_iter().next().unwrap();
-                            if optimize_compact {
-                                if let Some(inc) = new_item.get_inc() {
-                                    if let Some(compact_inc) = inc.convert_to_compact_with_registers(*config.get_build_target(), &regs) {
+        // Resolve symbolic branches and jumps across the unified `.text` section sequence,
+        // then run a monotonic fixed-point widening pass for both > ±1 MiB `jal` and RVC range overflow.
+        let has_high_align = self.has_text_align_above_page();
+        let initial_labels = self.generate_unified_text_labels();
+        let initial_va_sim = if has_high_align {
+            Some(self.simulate_text_offsets_and_labels(va_text_base)?)
+        } else {
+            None
+        };
+
+        let text_sec_indices: Vec<usize> = self
+            .sections
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (s.get_section_type() == SectionType::Text).then_some(i))
+            .collect();
+        let mut per_section_tracked: Vec<Vec<TrackedSymbolicBranch>> =
+            Vec::with_capacity(text_sec_indices.len());
+
+        for (text_ord, &sec_idx) in text_sec_indices.iter().enumerate() {
+            let mut tracked = Vec::new();
+            let old_items = std::mem::take(self.sections[sec_idx].get_all_items_mut());
+            let mut new_item_list = Vec::with_capacity(old_items.len());
+            for (orig_item_idx, item) in old_items.into_iter().enumerate() {
+                if item.is_inc() {
+                    let label_name = item
+                        .get_inc()
+                        .and_then(|inc| inc.get_imm())
+                        .and_then(|imm| imm.get_value());
+                    let va_disp = if let (Some((ref va_offs, ref va_lbls)), Some(ref lbl)) =
+                        (&initial_va_sim, &label_name)
+                    {
+                        let va_cur = va_offs[text_ord][orig_item_idx];
+                        va_lbls
+                            .get_single_label_offset_checked(lbl, Some(va_cur))?
+                            .map(|t| t as i64 - va_cur as i64)
+                    } else {
+                        None
+                    };
+                    let new_items = Self::get_offset_in_jal_with_va(&item, &initial_labels, va_disp)?;
+                    if new_items.is_empty() {
+                        new_item_list.push(item);
+                    } else if new_items.len() == 1 {
+                        let mut new_item = new_items.into_iter().next().unwrap();
+                        let mut uncompressed_base = None;
+                        if optimize_compact {
+                            if let Some(base_inc) = new_item.get_inc().cloned() {
+                                if let Some(compact_inc) =
+                                    base_inc.convert_to_compact_with_registers(build_target, &regs)
+                                {
+                                    let va_ok = va_disp
+                                        .is_none_or(|d| Self::compact_branch_fits(&compact_inc, d));
+                                    if va_ok {
+                                        uncompressed_base = Some(base_inc);
                                         new_item.set_inc(compact_inc);
                                     }
                                 }
                             }
-                            if let Some(lbl) = label_name {
-                                resolved_label_branches.push((new_item_list.len(), lbl));
-                            }
-                            new_item_list.push(new_item);
                         }
-                        else {
-                            new_item_list.extend(new_items);
+                        if let Some(lbl) = label_name {
+                            tracked.push(TrackedSymbolicBranch {
+                                item_idx: new_item_list.len(),
+                                label: lbl,
+                                uncompressed_base,
+                            });
                         }
+                        new_item_list.push(new_item);
+                    } else {
+                        new_item_list.extend(new_items);
                     }
+                } else {
+                    new_item_list.push(item);
+                }
+            }
+            self.sections[sec_idx].set_all_items(new_item_list);
+            per_section_tracked.push(tracked);
+        }
+
+        loop {
+            self.update_all_section_offsets_with_text_base(0)?;
+            let stabilized_labels = self.generate_unified_text_labels();
+            let va_sim = if has_high_align {
+                Some(self.simulate_text_offsets_and_labels(va_text_base)?)
+            } else {
+                None
+            };
+
+            let mut section_actions: Vec<HashMap<usize, BranchWidenAction>> =
+                Vec::with_capacity(text_sec_indices.len());
+            let mut any_widened = false;
+
+            for (text_ord, &sec_idx) in text_sec_indices.iter().enumerate() {
+                let mut actions = HashMap::new();
+                let all_items = self.sections[sec_idx].get_all_items();
+                for entry in &per_section_tracked[text_ord] {
+                    let current_offset = all_items[entry.item_idx].get_offset();
+                    let Some(target_offset) = stabilized_labels
+                        .get_single_label_offset_checked(&entry.label, Some(current_offset))?
                     else {
-                        new_item_list.push(item);
+                        continue;
+                    };
+                    let disp = target_offset as i64 - current_offset as i64;
+                    let va_disp = if let Some((ref va_offs, ref va_lbls)) = va_sim {
+                        let va_cur = va_offs[text_ord][entry.item_idx];
+                        va_lbls
+                            .get_single_label_offset_checked(&entry.label, Some(va_cur))?
+                            .map(|t| t as i64 - va_cur as i64)
+                    } else {
+                        None
+                    };
+                    let disp = va_disp.unwrap_or(disp);
+                    let Some(inc) = all_items[entry.item_idx].get_inc() else {
+                        continue;
+                    };
+
+                    if let Some(ref base_inc) = entry.uncompressed_base {
+                        let fits_rvc = Self::compact_branch_fits(inc, disp);
+                        if !fits_rvc {
+                            let is_jal = base_inc.name.eq_ignore_ascii_case("jal");
+                            let fits_1m = Instruction::is_within_1m(disp);
+                            if is_jal && !fits_1m {
+                                actions.insert(
+                                    entry.item_idx,
+                                    BranchWidenAction::ExpandFar(base_inc.clone(), entry.label.clone()),
+                                );
+                            } else {
+                                actions.insert(
+                                    entry.item_idx,
+                                    BranchWidenAction::WidenTo4B(base_inc.clone(), entry.label.clone()),
+                                );
+                            }
+                            any_widened = true;
+                        }
+                    } else if inc.name.eq_ignore_ascii_case("jal") {
+                        let fits_1m = Instruction::is_within_1m(disp);
+                        if !fits_1m {
+                            actions.insert(
+                                entry.item_idx,
+                                BranchWidenAction::ExpandFar(inc.clone(), entry.label.clone()),
+                            );
+                            any_widened = true;
+                        }
                     }
                 }
-
-                section.set_all_items(new_item_list);
+                section_actions.push(actions);
             }
 
-            section.update_item_offset()?;
-
-            // Iteratively relax any jal whose displacement crossed ±1 MiB after earlier jal expansions, then finalize displacements.
-            while !resolved_label_branches.is_empty() {
-                let stabilized_labels = section.generate_label_and_offset();
-                let mut to_relax: Vec<(usize, String)> = Vec::new();
-                {
-                    let all_items = section.get_all_items();
-                    for &(idx, ref lbl) in &resolved_label_branches {
-                        let current_offset = all_items[idx].get_offset();
-                        if let Some(target_offset) = stabilized_labels.get_single_label_offset(lbl, Some(current_offset)) {
+            if !any_widened {
+                for (text_ord, &sec_idx) in text_sec_indices.iter().enumerate() {
+                    let all_items = self.sections[sec_idx].get_all_items_mut();
+                    for entry in &per_section_tracked[text_ord] {
+                        let current_offset = all_items[entry.item_idx].get_offset();
+                        if let Some(target_offset) = stabilized_labels
+                            .get_single_label_offset_checked(&entry.label, Some(current_offset))?
+                        {
                             let offset = target_offset as i64 - current_offset as i64;
-                            if all_items[idx]
-                                .get_inc()
-                                .is_some_and(|inc| inc.name.eq_ignore_ascii_case("jal"))
-                                && !Instruction::is_within_1m(offset)
-                            {
-                                to_relax.push((idx, lbl.clone()));
-                            }
-                        }
-                    }
-                }
-                if to_relax.is_empty() {
-                    let all_items = section.get_all_items_mut();
-                    for (idx, lbl) in resolved_label_branches {
-                        let current_offset = all_items[idx].get_offset();
-                        if let Some(target_offset) = stabilized_labels.get_single_label_offset(&lbl, Some(current_offset)) {
-                            let offset = target_offset as i64 - current_offset as i64;
-                            if let Some(inc) = all_items[idx].get_inc_mut() {
+                            if let Some(inc) = all_items[entry.item_idx].get_inc_mut() {
+                                inc.symbolic_branch_target = Some(entry.label.clone());
                                 inc.set_imm_value(&offset.to_string());
-                                inc.set_virtual_address((current_offset as i64 + offset) as u32);
+                                inc.set_virtual_address(offset as u32);
                             }
                         }
                     }
-                    break;
                 }
-                let relax_map: HashMap<usize, String> = to_relax.into_iter().collect();
-                let branch_map: HashMap<usize, String> = resolved_label_branches.into_iter().collect();
-                let old_items = std::mem::take(section.get_all_items_mut());
-                let mut rebuilt = Vec::with_capacity(old_items.len() + relax_map.len());
-                let mut next_branches = Vec::new();
+                break;
+            }
+
+            for (text_ord, &sec_idx) in text_sec_indices.iter().enumerate() {
+                let mut actions = std::mem::take(&mut section_actions[text_ord]);
+                if actions.is_empty() {
+                    continue;
+                }
+                let mut tracked_by_idx: HashMap<usize, TrackedSymbolicBranch> =
+                    std::mem::take(&mut per_section_tracked[text_ord])
+                        .into_iter()
+                        .map(|e| (e.item_idx, e))
+                        .collect();
+                let old_items = std::mem::take(self.sections[sec_idx].get_all_items_mut());
+                let mut rebuilt = Vec::with_capacity(old_items.len() + actions.len());
+                let mut next_tracked = Vec::with_capacity(tracked_by_idx.len());
+
                 for (idx, mut item) in old_items.into_iter().enumerate() {
-                    if let Some(lbl) = relax_map.get(&idx) {
-                        if let Some(inc) = item.get_inc_mut() {
-                            inc.set_imm_value(lbl);
+                    if let Some(action) = actions.remove(&idx) {
+                        match action {
+                            BranchWidenAction::WidenTo4B(base_inc, lbl) => {
+                                item.set_inc(base_inc);
+                                next_tracked.push(TrackedSymbolicBranch {
+                                    item_idx: rebuilt.len(),
+                                    label: lbl,
+                                    uncompressed_base: None,
+                                });
+                                rebuilt.push(item);
+                            }
+                            BranchWidenAction::ExpandFar(base_inc, lbl) => {
+                                let expanded = Self::expand_jal_to_far_pair(&base_inc, &lbl)?;
+                                rebuilt.extend(expanded);
+                            }
                         }
-                        let expanded = Self::get_offset_in_jal(&item, &stabilized_labels)?;
-                        rebuilt.extend(expanded);
                     } else {
-                        if let Some(lbl) = branch_map.get(&idx) {
-                            next_branches.push((rebuilt.len(), lbl.clone()));
+                        if let Some(mut entry) = tracked_by_idx.remove(&idx) {
+                            entry.item_idx = rebuilt.len();
+                            next_tracked.push(entry);
                         }
                         rebuilt.push(item);
                     }
                 }
-                section.set_all_items(rebuilt);
-                section.update_item_offset()?;
-                resolved_label_branches = next_branches;
+                self.sections[sec_idx].set_all_items(rebuilt);
+                per_section_tracked[text_ord] = next_tracked;
             }
         }
 
@@ -720,7 +959,6 @@ impl AsmProgram {
                 Ok(vec![item.clone()])
             }
             _ => {
-                error_string(format!(""));
                 Err(AsmError::NoFound((file!(), line!()).into(), format!("need to add process logic for {inc:?} when convert psudeo code")))
             }
         }
@@ -728,53 +966,43 @@ impl AsmProgram {
 
     /// get offset in branch and jump instructions, 
     /// if the offset is not label, return empty vec which means current function does not process the instruction
-    fn get_offset_in_jal(item:&SectionItem2, label_offset:&LabelOffsetTable) -> Result<Vec<SectionItem2>, AsmError> { 
+    fn get_offset_in_jal_with_va(
+        item: &SectionItem2,
+        label_offset: &LabelOffsetTable,
+        va_disp: Option<i64>,
+    ) -> Result<Vec<SectionItem2>, AsmError> {
         if !item.is_inc() {
-            return Err(AsmError::WrongType((file!(), line!()).into(), format!("Can only convert an inc. The current code is {item:?}")))
+            return Err(AsmError::WrongType(
+                (file!(), line!()).into(),
+                format!("Can only convert an inc. The current code is {item:?}"),
+            ));
         }
 
         let inc = item.get_inc().unwrap();
         let current_offset = item.get_offset();
         let name = inc.name.to_lowercase();
         match name.as_str() {
-            "blt" |
-            "bge" |
-            "bltu" |
-            "bgeu" |
-            "bne" |
-            "beq" |
-            "jal" |
-            "c.bltz" |
-            "c.bgez" |
-            "c.beqz" |
-            "c.bnez" |
-            "c.j" |
-            "c.jal" => {
+            "blt"
+            | "bge"
+            | "bltu"
+            | "bgeu"
+            | "bne"
+            | "beq"
+            | "jal"
+            | "c.bltz"
+            | "c.bgez"
+            | "c.beqz"
+            | "c.bnez"
+            | "c.j"
+            | "c.jal" => {
                 if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    if let Some(target_offset) = label_offset.get_single_label_offset(&label, Some(item.get_offset())) {
-                        let offset = target_offset as i64 - current_offset as i64;
-                        if name == "jal" && !Instruction::is_within_1m(offset) {
-                            let rd = inc.get_r0().map(|r| r.as_str()).unwrap_or("x0");
-                            let rd_is_zero = rd.eq_ignore_ascii_case("x0") || rd.eq_ignore_ascii_case("zero");
-                            let base_reg = if rd_is_zero { "t0" } else { rd };
-
-                            let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
-                            let mut hi = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                            hi.set_r0_value(base_reg);
-                            hi.set_imm_value(&label);
-                            hi.rel_fun = Some("%pcrel_hi".to_string());
-
-                            let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
-                            let mut lo = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
-                            lo.set_r0_value(if rd_is_zero { "x0" } else { rd });
-                            lo.set_r1_value(base_reg);
-                            lo.set_imm_value(&label);
-                            lo.rel_fun = Some("%pcrel_lo".to_string());
-
-                            return Ok(vec![
-                                SectionItem2::new(0, SectionItem::Instruction(hi)),
-                                SectionItem2::new(0, SectionItem::Instruction(lo)),
-                            ]);
+                    if let Some(target_offset) =
+                        label_offset.get_single_label_offset_checked(&label, Some(current_offset))?
+                    {
+                        let offset = va_disp.unwrap_or(target_offset as i64 - current_offset as i64);
+                        let fits_1m = Instruction::is_within_1m(offset);
+                        if name == "jal" && !fits_1m {
+                            return Self::expand_jal_to_far_pair(inc, &label);
                         }
 
                         let (inc_name, inc_type) = Instruction::get_inc_and_inc_type(&name)?;
@@ -782,24 +1010,25 @@ impl AsmProgram {
                         if let Some(r0) = inc.get_r0() {
                             r.set_r0_value(r0);
                         }
-                        if inc.get_r1().is_some() {
-                            r.set_r1_value(inc.get_r1().unwrap());
+                        if let Some(r1) = inc.get_r1() {
+                            r.set_r1_value(r1);
                         }
-                        r.set_imm_value(& offset.to_string());
-                        r.set_virtual_address((current_offset as i64 + offset) as u32);
+                        r.symbolic_branch_target = Some(label);
+                        r.far_jump_scratch = inc.far_jump_scratch.clone();
+                        r.set_imm_value(&offset.to_string());
+                        r.set_virtual_address(offset as u32);
                         Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r))])
+                    } else {
+                        Ok(vec![])
                     }
-                    else {  //the imm can be a number which is a valid offset value
-                        Ok(vec![])   //return empty means current function does not process the instruction.
-                    }
-                }
-                else {
-                    Err(AsmError::GeneralError((file!(), line!()).into(), format!("cannot find imm value in the instruction")))
+                } else {
+                    Err(AsmError::GeneralError(
+                        (file!(), line!()).into(),
+                        "cannot find imm value in the instruction".to_string(),
+                    ))
                 }
             }
-            _ => {
-                Ok(vec![])   //return empty means current function does not process the instruction.
-            }
+            _ => Ok(vec![]),
         }
     }
 
@@ -813,37 +1042,17 @@ impl AsmProgram {
         match inc.name.to_lowercase().as_str() {
             "call" => {
                 if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    if let Some(target_offset) = label_offset.get_single_label_offset(&label, Some(current_offset)) {
-                        let offset = if target_offset > current_offset {
-                            target_offset as i64 - current_offset as i64 - 4
-                        } else {
-                            target_offset as i64 - current_offset as i64
-                        };
-                        if Instruction::is_within_1m(offset) {
-                            let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("jal")?;
-                            let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                            r.set_r0_value("ra");
-                            r.set_imm_value(&label);
-                            Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r))])
-                        }
-                        else {
-                            let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
-                            let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                            r.r0_name = Some("ra".to_string());
-                            r.set_imm(Some(label.as_str().into()));
-                            r.rel_fun = Some("%pcrel_hi".to_string());
-
-                            let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
-                            let mut r2 = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
-                            r2.r0_name = Some("ra".to_string());
-                            r2.r1_name = Some("ra".to_string());
-                            r2.set_imm(Some(label.as_str().into()));
-                            r2.rel_fun = Some("%pcrel_lo".to_string());
-                            Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r)), SectionItem2::new(0, SectionItem::Instruction(r2))])
-                        }
-                    }
-                    else {
-                        // cannot find label, but this label can be external label
+                    if label_offset
+                        .get_single_label_offset_checked(&label, Some(current_offset))?
+                        .is_some()
+                    {
+                        let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("jal")?;
+                        let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
+                        r.set_r0_value("ra");
+                        r.set_imm_value(&label);
+                        Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r))])
+                    } else {
+                        // External or snippet-parameter label: emit `auipc ra + jalr ra`
                         let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
                         let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
                         r.r0_name = Some("ra".to_string());
@@ -858,36 +1067,46 @@ impl AsmProgram {
                         r2.rel_fun = Some("%pcrel_lo".to_string());
                         Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r)), SectionItem2::new(0, SectionItem::Instruction(r2))])
                     }
-                }
-                else {
-                    Err(AsmError::GeneralError((file!(), line!()).into(), format!("cannot find imm value in the instruction")))
+                } else {
+                    Err(AsmError::GeneralError((file!(), line!()).into(), "cannot find imm value in the instruction".to_string()))
                 }
             }
             "tail" => {
                 if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
-                    let mut hi = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                    hi.r0_name = Some("x6".to_string());
-                    hi.set_imm(Some(label.as_str().into()));
+                    if label_offset
+                        .get_single_label_offset_checked(&label, Some(current_offset))?
+                        .is_some()
+                    {
+                        let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("jal")?;
+                        let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
+                        r.set_r0_value("x0");
+                        r.set_imm_value(&label);
+                        r.far_jump_scratch = Some("x6".to_string());
+                        Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r))])
+                    } else {
+                        let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
+                        let mut hi = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
+                        hi.r0_name = Some("x6".to_string());
+                        hi.set_imm(Some(label.as_str().into()));
+                        hi.rel_fun = Some("%pcrel_hi".to_string());
 
-                    let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
-                    let mut lo = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
-                    lo.r0_name = Some("x0".to_string());
-                    lo.r1_name = Some("x6".to_string());
-                    lo.set_imm(Some(label.into()));
-
-                    hi.rel_fun = Some("%pcrel_hi".to_string());
-                    lo.rel_fun = Some("%pcrel_lo".to_string());
-                    Ok(vec![
-                        SectionItem2::new(0, SectionItem::Instruction(hi)),
-                        SectionItem2::new(0, SectionItem::Instruction(lo)),
-                    ])
+                        let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
+                        let mut lo = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
+                        lo.r0_name = Some("x0".to_string());
+                        lo.r1_name = Some("x6".to_string());
+                        lo.set_imm(Some(label.into()));
+                        lo.rel_fun = Some("%pcrel_lo".to_string());
+                        Ok(vec![
+                            SectionItem2::new(0, SectionItem::Instruction(hi)),
+                            SectionItem2::new(0, SectionItem::Instruction(lo)),
+                        ])
+                    }
                 } else {
                     Err(AsmError::GeneralError((file!(), line!()).into(), "cannot find imm value in tail instruction".to_string()))
                 }
             }
             _ => {
-                error_string(format!(""));
+                error_string(String::new());
                 Err(AsmError::NoFound((file!(), line!()).into(), format!("need to add process logic for {inc:?} when convert psudeo code")))
             }
         }
@@ -1009,9 +1228,8 @@ impl AsmProgram {
     pub (crate) fn link_to_bin(&mut self, file_path:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
         let data = self.generate_binary(config)?;
 
-        let err_msg = format!("cannot write to file {}", file_path);
         std::fs::write(file_path, data)
-                .map_err(|_| { AsmError::GeneralError((file!(), line!()).into(), err_msg) })
+            .map_err(|error| AsmError::io_error("write ELF", file_path, error))
     }
 
     /// update the virtual address for all incs in the text section, 
@@ -1028,11 +1246,25 @@ impl AsmProgram {
         }
 
         let regs = Register::new();
-        let labels = self.get_labels()?.into();
+        let labels: LabelOffsetTable = self.get_labels()?.into();
+        let text_labels = self.generate_unified_text_labels();
         let all_sections = &mut self.sections;
         let sections = all_sections.iter_mut().filter(|x| x.get_section_type() == SectionType::Text);
         for section in sections {
             for inc in section.get_all_items_mut().iter_mut().filter(|x| x.is_inc()) {
+                let current_offset = inc.get_offset();
+                let symbolic_disp = inc
+                    .get_inc()
+                    .and_then(|i| i.symbolic_branch_target.as_ref())
+                    .and_then(|sym| text_labels.get_offset(sym, current_offset, None))
+                    .map(|target_va| target_va as i64 - current_offset as i64);
+                if let Some(disp) = symbolic_disp {
+                    if let Some(instruction) = inc.get_inc_mut() {
+                        instruction.set_imm_value(&disp.to_string());
+                        instruction.set_virtual_address(disp as u32);
+                    }
+                    continue;
+                }
                 let virtual_offset = inc.get_imm_value(&labels, &regs, &external_symbols)?; 
                 if let Some(instruction) = inc.get_inc_mut() {
                     instruction.set_virtual_address(virtual_offset);
@@ -1107,7 +1339,10 @@ impl AsmProgram {
             code.push("\n\n".to_string());
             code.push(labels.to_markdown());
 
-            let _ = write_to_file("text_section_debug.s", & code.join("\r\n"));
+            super::write_to_file("text_section_debug.s", &code.join("\r\n"))?;
+            if let Some(reporter) = current_reporter() {
+                reporter.artifact("assembly_listing", "text_section_debug.s");
+            }
         }
 
         Ok(())
@@ -1340,7 +1575,7 @@ impl AsmProgram {
             )?;
         }
 
-        elf_file.save_md_file("linker_debug.md").unwrap();
+        Self::write_linker_debug(&elf_file)?;
         Ok(elf_file)
     }
 
@@ -1425,8 +1660,21 @@ impl AsmProgram {
         section_structure.update();
         elf_file <<= &section_structure;
 
-        elf_file.save_md_file("linker_debug.md").unwrap();
+        Self::write_linker_debug(&elf_file)?;
         Ok(elf_file)
+    }
+
+    fn write_linker_debug(elf_file: &ElfFile) -> Result<(), AsmError> {
+        if let Some(reporter) = current_reporter() {
+            if reporter.trace_enabled() {
+                let markdown = super::elf_file::traits::ToMarkdown::to_markdown(elf_file);
+                reporter.snapshot("asm-linker.md", &markdown);
+            }
+            Ok(())
+        } else {
+            elf_file.save_md_file("linker_debug.md")
+                .map_err(|error| AsmError::io_error("write linker debug file", "linker_debug.md", error))
+        }
     }
 
     /// get all directives defined in the program
