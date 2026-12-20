@@ -240,14 +240,14 @@ impl SectionItem2 {
 
     pub fn set_inc(&mut self, inc:Instruction) {
         super::diagnostics::transformation(self.source.clone(), "instruction_replace", || {
-            core_utils::diagnostics::json!({
-                "before_source_text": self.item.generate_code_string(),
-                "after_source_text": inc.generate_code_string(),
-                "before_opcode": self.item.get_inc().map(|old| old.get_instruction_name()),
-                "after_opcode": inc.get_instruction_name(),
-                "offset": self.offset,
-                "reason": "replacement selected by the active assembly pass",
-            })
+            core_utils::diagnostics::details_object([
+                ("before_source_text", self.item.generate_code_string().into()),
+                ("after_source_text", inc.generate_code_string().into()),
+                ("before_opcode", self.item.get_inc().map(|old| old.get_instruction_name()).into()),
+                ("after_opcode", inc.get_instruction_name().into()),
+                ("offset", self.offset.into()),
+                ("reason", "replacement selected by the active assembly pass".into()),
+            ])
         });
         self.item = SectionItem::Instruction(inc)
     }

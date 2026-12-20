@@ -869,7 +869,11 @@ impl AsmProgram {
                                 && n.imm_to_u32()? == 0
                             {
                                 diagnostics::transformation(source, "elide_zero_addi", || {
-                                    core_utils::diagnostics::json!({ "source_text": n.generate_code_string(), "opcode": n.get_instruction_name(), "emitted_after": false })
+                                    core_utils::diagnostics::details_object([
+                                        ("source_text", n.generate_code_string().into()),
+                                        ("opcode", n.get_instruction_name().into()),
+                                        ("emitted_after", false.into()),
+                                    ])
                                 });
                                 n.set_is_generate(false)
                             }
@@ -1185,7 +1189,11 @@ impl AsmProgram {
         }
 
         core_utils::diagnostics::event(core_utils::diagnostics::EventKind::Layout, "section placed", || {
-            core_utils::diagnostics::json!({ "section": section_type.generate_code_string(), "address": offset, "bytes": length })
+            core_utils::diagnostics::details_object([
+                ("section", section_type.generate_code_string().into()),
+                ("address", offset.into()),
+                ("bytes", length.into()),
+            ])
         });
         length
     }
@@ -1276,7 +1284,7 @@ impl AsmProgram {
             std::fs::write(file_path, data).map_err(|error| diagnostics::io_error("write ELF", file_path, error))
         })?;
         core_utils::diagnostics::event(core_utils::diagnostics::EventKind::Artifact, "ELF output written", || {
-            core_utils::diagnostics::json!({ "path": file_path, "bytes": bytes })
+            core_utils::diagnostics::details_object([("path", file_path.into()), ("bytes", bytes.into())])
         });
         Ok(())
     }
@@ -1318,13 +1326,13 @@ impl AsmProgram {
                         instruction.set_virtual_address(disp as u32);
                     }
                     core_utils::diagnostics::event_with_source(core_utils::diagnostics::EventKind::Layout, "instruction address bound", source, || {
-                        core_utils::diagnostics::json!({ "offset": current_offset, "value": disp })
+                        core_utils::diagnostics::details_object([("offset", current_offset.into()), ("value", disp.into())])
                     });
                     continue;
                 }
                 let virtual_offset = diagnostics::at_source(source.clone(), || inc.get_imm_value(&labels, &regs, &external_symbols))?;
                 core_utils::diagnostics::event_with_source(core_utils::diagnostics::EventKind::Layout, "instruction address bound", source, || {
-                    core_utils::diagnostics::json!({ "offset": inc.get_offset(), "value": virtual_offset })
+                    core_utils::diagnostics::details_object([("offset", inc.get_offset().into()), ("value", virtual_offset.into())])
                 });
                 if let Some(instruction) = inc.get_inc_mut() {
                     instruction.set_virtual_address(virtual_offset);

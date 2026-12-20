@@ -94,6 +94,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "log4rs",
+ "parser_json",
  "rust_macro",
  "serde",
  "serde_json",
@@ -406,11 +407,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "parser_json"
+version = "0.1.0"
+dependencies = [
+ "pest",
+ "pest_derive",
+ "rust_macro",
+]
+
+[[package]]
 name = "parser_lib"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "core_utils",
+ "parser_json",
  "pest",
  "pest_derive",
  "pest_generator",

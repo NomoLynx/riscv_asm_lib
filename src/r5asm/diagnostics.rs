@@ -4,7 +4,7 @@ pub use core_utils::diagnostics::{
     BuildContext, BuildReport, Event, EventKind, ExportOptions, ImplementationLocation, Severity,
     SourceSpan,
 };
-use core_utils::diagnostics::{json, JsonlSink, Value, SCHEMA_VERSION};
+use core_utils::diagnostics::{details_object, JsonlSink, Value, SCHEMA_VERSION};
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -94,7 +94,7 @@ fn scope<T>(frame: Active, f: impl FnOnce() -> T) -> T {
 pub fn with_report<T>(options: &ReportOptions, operation: impl FnOnce() -> Result<T, AsmError>) -> BuildOutcome<T> {
     let context = BuildContext::new(options.trace);
     let start = context.event("r5asm", "build", EventKind::BuildStarted, None, "assembly build started",
-        json!({ "tool": "riscv_asm_lib", "version": env!("CARGO_PKG_VERSION") }));
+        details_object([("tool", "riscv_asm_lib".into()), ("version", env!("CARGO_PKG_VERSION").into())]));
     let run = Rc::new(RefCell::new(Run {
         context: context.clone(),
         options: options.clone(),
@@ -201,11 +201,11 @@ pub(crate) fn metadata(config: &super::code_gen_config::CodeGenConfiguration, ou
         if let Some(path) = output {
             context.redact_path(path);
         }
-        core_utils::diagnostics::event(EventKind::Message, "assembly configuration", || json!({
-            "target_bytes": config.get_build_target(),
-            "compact": config.get_optimize_to_compact_code(),
-            "output_path": output,
-        }));
+        core_utils::diagnostics::event(EventKind::Message, "assembly configuration", || details_object([
+            ("target_bytes", (*config.get_build_target()).into()),
+            ("compact", config.get_optimize_to_compact_code().into()),
+            ("output_path", output.into()),
+        ]));
     }
 }
 
@@ -306,18 +306,18 @@ pub(crate) fn replacements(
         use core_utils::traits::generate_code::GenerateCode;
         transformation(original.get_source().cloned(), rule, || {
             let size = |item: &super::r5asm_pest::SectionItem2| match item.get_item().get_size() {
-                Ok(bytes) => json!({ "bytes": bytes }),
-                Err(error) => json!({ "unavailable": error.get_error_message() }),
+                Ok(bytes) => details_object([("bytes", bytes.into())]),
+                Err(error) => details_object([("unavailable", error.get_error_message().into())]),
             };
-            json!({
-                "before_source_text": original.get_item().generate_code_string(),
-                "after_source_text": items.iter().map(|item| item.get_item().generate_code_string()).collect::<Vec<_>>(),
-                "before_opcode": original.get_inc().map(|inc| inc.get_instruction_name()),
-                "after_opcodes": items.iter().map(|item| item.get_inc().map(|inc| inc.get_instruction_name())).collect::<Vec<_>>(),
-                "before_size": size(original),
-                "after_sizes": items.iter().map(size).collect::<Vec<_>>(),
-                "offset": original.get_offset(),
-            })
+            details_object([
+                ("before_source_text", original.get_item().generate_code_string().into()),
+                ("after_source_text", items.iter().map(|item| item.get_item().generate_code_string()).collect::<Vec<_>>().into()),
+                ("before_opcode", original.get_inc().map(|inc| inc.get_instruction_name()).into()),
+                ("after_opcodes", items.iter().map(|item| item.get_inc().map(|inc| inc.get_instruction_name())).collect::<Vec<_>>().into()),
+                ("before_size", size(original)),
+                ("after_sizes", items.iter().map(size).collect::<Vec<_>>().into()),
+                ("offset", original.get_offset().into()),
+            ])
         });
     }
     items
@@ -343,7 +343,12 @@ pub(crate) fn io_error(operation: &str, path: &str, error: io::Error) -> AsmErro
     if let Some(frame) = active() {
         let mut run = frame.run.borrow_mut();
         if run.failure.io.is_none() {
-            run.failure.io = Some(json!({ "operation": operation, "path": path, "kind": format!("{:?}", error.kind()), "os_error": error.raw_os_error() }));
+            run.failure.io = Some(details_object([
+                ("operation", operation.into()),
+                ("path", path.into()),
+                ("kind", format!("{:?}", error.kind()).into()),
+                ("os_error", error.raw_os_error().into()),
+            ]));
         }
     }
     AsmError::io_error(operation, path, error)
@@ -396,21 +401,21 @@ fn record_failure(run: &Rc<RefCell<Run>>, error: &AsmError) {
         message: failure.message.clone().unwrap_or_else(|| error.get_error_message()),
         source: failure.source.clone(),
         implementation: error.get_error_location().map(|location| ImplementationLocation { file: location.0.clone(), line: location.1, column: 0 }),
-        details: json!({ "cause": failure.cause, "io": failure.io }),
+        details: details_object([("cause", failure.cause.clone().into()), ("io", failure.io.clone().into())]),
         context: Vec::new(),
     });
 }
 
 fn report_error(context: &BuildContext, operation: &str, error: &io::Error) {
     context.reporting_failure(operation, error);
-    let mut event = Event {
+    let event = Event {
         schema_version: SCHEMA_VERSION, build_id: String::new(), sequence: 0, parent: None,
         component: "r5asm".to_string(), phase: "report".to_string(), kind: EventKind::Diagnostic,
         severity: Some(Severity::Error), code: Some("ASM_REPORT_IO".to_string()),
         message: format!("{operation}: {error}"), source: None, implementation: None,
-        details: Value::Null, context: Vec::new(),
+        details: details_object([("operation", operation.into()), ("io_kind", format!("{:?}", error.kind()).into())]),
+        context: Vec::new(),
     };
-    event.details = json!({ "operation": operation, "io_kind": format!("{:?}", error.kind()) });
     context.push(event);
 }
 
@@ -436,8 +441,11 @@ fn write_artifacts(root: &Path, run: &Rc<RefCell<Run>>) -> io::Result<PathBuf> {
             let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
             file.write_all(bytes)?;
             file.flush()?;
+            let path = path.to_str().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "debug artifact path is not valid UTF-8")
+            })?;
             run.context.event("r5asm", "report", EventKind::Artifact, None, "debug artifact written",
-                json!({ "path": path, "bytes": bytes.len() }));
+                details_object([("path", path.into()), ("bytes", bytes.len().into())]));
         }
     }
     Ok(directory)
