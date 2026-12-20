@@ -93,7 +93,7 @@ fn malformed_existing_companion_is_not_silently_skipped() {
     assert_eq!(errors[0].code.as_deref(), Some("ASM_COMPANION"));
     let span = errors[0].source.as_ref().unwrap();
     assert_eq!(outcome.report.sources.iter().find(|source| source.id == span.source_id).unwrap().name, text(&companion));
-    assert!(errors[0].details["cause"].as_str().unwrap().contains("JSON"));
+    assert!(errors[0].details.get("cause").unwrap().as_str().unwrap().contains("JSON"));
 }
 
 #[test]
@@ -123,8 +123,10 @@ fn input_and_output_io_failures_are_reported_without_panicking() {
         &mut CodeGenConfiguration::default(), &ReportOptions::default());
     assert!(outcome.result.is_err());
     assert_eq!(diagnostics(&outcome.report)[0].code.as_deref(), Some("ASM_IO"));
-    assert!(diagnostics(&outcome.report)[0].details["cause"].as_str().unwrap().contains("NotFound"));
-    assert_eq!(diagnostics(&outcome.report)[0].details["io"]["path"].as_str(), Some(text(&missing)));
+    let failures = diagnostics(&outcome.report);
+    let details = &failures[0].details;
+    assert!(details.get("cause").unwrap().as_str().unwrap().contains("NotFound"));
+    assert_eq!(details.get("io").and_then(|value| value.get("path")).and_then(|value| value.as_str()), Some(text(&missing)));
 
     let source = dir.write("input.s", PROGRAM);
     let output = dir.0.join("directory.elf");
@@ -153,7 +155,7 @@ fn report_sink_failure_preserves_a_build_failure_and_never_looks_successful() {
         &mut CodeGenConfiguration::default(), &options);
     assert!(outcome.result.unwrap_err().get_error_message().contains("reporting failed"));
     assert!(!outcome.report.succeeded);
-    assert_eq!(outcome.report.events.last().unwrap().details["succeeded"], false);
+    assert_eq!(outcome.report.events.last().unwrap().details.get("succeeded").unwrap().as_bool(), Some(false));
 }
 
 #[test]

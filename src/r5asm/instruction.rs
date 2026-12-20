@@ -996,12 +996,12 @@ impl Instruction {
             let original = pair.as_str().split_whitespace().next();
             if instructions.len() != 1 || instructions.first().map(|instruction| instruction.get_instruction_name()) != original {
                 super::diagnostics::transformation(source, "parse_lowering", || {
-                    core_utils::diagnostics::json!({
-                        "source_text": pair.as_str(),
-                        "input_opcode": original,
-                        "output_opcodes": instructions.iter().map(|instruction| instruction.get_instruction_name()).collect::<Vec<_>>(),
-                        "output_instruction_count": instructions.len(),
-                    })
+                    core_utils::diagnostics::details_object([
+                        ("source_text", pair.as_str().into()),
+                        ("input_opcode", original.into()),
+                        ("output_opcodes", instructions.iter().map(|instruction| instruction.get_instruction_name()).collect::<Vec<_>>().into()),
+                        ("output_instruction_count", instructions.len().into()),
+                    ])
                 });
             }
         }
