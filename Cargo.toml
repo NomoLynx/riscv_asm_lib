@@ -7,7 +7,6 @@ edition = "2021"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-libc = "*"
 core_utils = { path = "../core_utils" }
 parser_lib = { path = "../parser_lib" }
 rust_macro = { path = "../rust_macro" }
