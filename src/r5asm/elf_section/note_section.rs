@@ -3,7 +3,7 @@ use std::ffi::CString;
 use super::super::{alignment::Alignment, machinecode::MachineCode};
 
 use super::super::elf_file::{align_up, bytes_to_hex, hex_to_bytes};
-use chrono::{Datelike, Local, Timelike};
+use core_utils::datetime::DateTime;
 
 #[derive(Debug, Clone)]
 pub struct NoteSection {
@@ -138,18 +138,18 @@ impl NoteSection {
     }
 
     fn datetime_to_vec() -> Vec<u8> {
-        let now = Local::now();
+        let now = DateTime::now();
 
-        let year = now.year();       // full year, e.g., 2021
+        let year = now.year;       // full year, e.g., 2021
         let year_high = Self::to_bcd((year / 100) as u8); // 20
         let year_low = Self::to_bcd((year % 100) as u8);  // 21
 
-        let month = Self::to_bcd(now.month() as u8);
-        let day = Self::to_bcd(now.day() as u8);
-        let hour = Self::to_bcd(now.hour() as u8);
-        let minute = Self::to_bcd(now.minute() as u8);
-        let second = Self::to_bcd(now.second() as u8);
-        let millisecond = (now.timestamp_subsec_millis() & 0xFF) as u8;
+        let month = Self::to_bcd(now.month);
+        let day = Self::to_bcd(now.day);
+        let hour = Self::to_bcd(now.hour);
+        let minute = Self::to_bcd(now.minute);
+        let second = Self::to_bcd(now.second);
+        let millisecond = (now.millisecond & 0xFF) as u8;
 
         vec![
             year_high,

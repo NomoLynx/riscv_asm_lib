@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
-use chrono::Local;
+use core_utils::datetime::DateTime;
 use core_utils::filesystem::{append_to_file, delete_file_option};
 use parser_lib::markdown_lang::load_md_file_from_str;
 use parser_lib::pest_parser::{PestAtom, PestExpression};
@@ -11,7 +11,7 @@ use parser_lib::pest_parser::pest_pest::pest_parse;
 pub const WARNING_OUTPUT_FOLDER: &str = "logs/warnings";
 
 fn print_time(label: &str) {
-    let now = Local::now().format("%Y-%m-%d %H:%M:%S");
+    let now = DateTime::now().format("%Y-%m-%d %H:%M:%S");
     println!("cargo:warning={}: [riscv_asm_lib build] {label}", now);
 }
 
@@ -83,7 +83,7 @@ fn validate_markdown_instructions_are_defined(markdown_names: &[String], pest_so
         .iter()
         .filter(|name| !pest_names.contains(name.as_str()))
     {
-        let current_time = chrono::Local::now();
+        let current_time = DateTime::now();
         let current_time_string = current_time.format("%Y-%m-%d %H:%M:%S").to_string();
         let err_msg = format!("[{current_time_string}] macro instruction '{missing_name}' NOT defined in r5asm.pest\n");
         
