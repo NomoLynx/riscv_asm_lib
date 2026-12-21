@@ -14,14 +14,12 @@ rust_macro = { path = "../rust_macro" }
 rust_macro_internal = { path = "../rust_macro_internal" }
 pest = "*"
 pest_derive = { version = "*", features = ["grammar-extras"] }
-chrono = "*"
 
 # template for code generation
 minijinja = "*"
 object = { version = "0.41.1", default-features = false, features = ["read", "write"] }
 
 [build-dependencies]
-chrono = "*"
 parser_lib = { path = "../parser_lib" }
 core_utils = { path = "../core_utils" }
 rust_macro = { path = "../rust_macro" }
