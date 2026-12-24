@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use riscv_asm_lib::r5asm::assembler::{
-    build_asm_from_ini_with_report, build_asm_snippet_with_report, build_asm_with_report,
+    build_asm_from_ini_with_report, build_asm_snippet_with_report,
+    build_asm_solution_to_file_with_report, build_asm_with_report, load_asm_solution_from_ini,
     parse_asm_with_report,
 };
 use riscv_asm_lib::r5asm::build_snippet_parameters::BuildSnippetParameters;
@@ -73,6 +74,29 @@ fn linker_layout_preserves_markdown_diagnostic_locations() {
     let source = outcome.report.sources.iter().find(|source| source.id == span.source_id).unwrap();
     assert!(source.name.ends_with("firmware.layout.md"));
     assert_eq!(span.start.line, 11);
+    assert!(!output.exists());
+}
+
+#[test]
+fn linker_layout_reports_placement_in_a_separate_build_context() {
+    let dir = TestDir::new();
+    let program = ".text\n_start:\necall\n.data\n.word 42\n";
+    let layout = format!(
+        "# Overlap\n\n```r5ld-v1\n{SCRIPTED_TEXT}[section.data]\nregion = CODE\naddress = 0x200000\n```\n",
+    );
+    let manifest = layout_manifest(&dir, program, &layout, "");
+    let (solution, mut config) = load_asm_solution_from_ini(text(&manifest)).unwrap();
+    let output = dir.0.join("result.elf");
+    let outcome = build_asm_solution_to_file_with_report(
+        &solution, &mut config, text(&output), &ReportOptions::default(),
+    );
+    assert!(outcome.result.unwrap_err().get_error_message().contains("overlaps or precedes"));
+    let errors = diagnostics(&outcome.report);
+    assert_eq!(errors.len(), 1);
+    let span = errors[0].source.as_ref().unwrap();
+    let source = outcome.report.sources.iter().find(|source| source.id == span.source_id).unwrap();
+    assert!(source.name.ends_with("firmware.layout.md"));
+    assert_eq!(span.start.line, 12);
     assert!(!output.exists());
 }
 

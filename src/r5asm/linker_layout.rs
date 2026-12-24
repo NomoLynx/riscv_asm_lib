@@ -1,4 +1,3 @@
-use core_utils::diagnostics::SourceSpan;
 use core_utils::traits::generate_code::GenerateCode;
 
 use super::{asm_error::AsmError, diagnostics, elf_section::SectionType};
@@ -6,18 +5,35 @@ use super::{asm_error::AsmError, diagnostics, elf_section::SectionType};
 pub(crate) const PAGE_SIZE: u64 = 0x1000;
 
 #[derive(Debug, Clone)]
+struct LayoutSource {
+    path: String,
+    input: String,
+}
+
+#[derive(Debug, Clone)]
 struct Site {
     line: usize,
-    span: Option<SourceSpan>,
+    start: usize,
+    end: usize,
 }
 
 impl Site {
-    fn error(&self, path: &str, message: impl AsRef<str>) -> AsmError {
-        diagnostics::note_source(self.span.clone());
-        AsmError::GeneralError(
+    fn error(&self, source: &LayoutSource, message: impl AsRef<str>) -> AsmError {
+        self.annotate(source, AsmError::GeneralError(
             (file!(), line!()).into(),
-            format!("{path}:{}: {}", self.line, message.as_ref()),
-        )
+            format!("{}:{}: {}", source.path, self.line, message.as_ref()),
+        ))
+    }
+
+    fn annotate(&self, source: &LayoutSource, error: AsmError) -> AsmError {
+        let result = diagnostics::with_source(&source.path, &source.input, None, || {
+            diagnostics::note_source(diagnostics::source_span(&source.input, self.start, self.end)?);
+            Ok(())
+        });
+        match result {
+            Ok(()) => error,
+            Err(span_error) => error.with_context(span_error.to_string()),
+        }
     }
 }
 
@@ -35,9 +51,9 @@ impl<'a> Record<'a> {
             .map(|(_, value, site)| (*value, site))
     }
 
-    fn required(&self, path: &str, name: &str) -> Result<(&'a str, &Site), AsmError> {
+    fn required(&self, source: &LayoutSource, name: &str) -> Result<(&'a str, &Site), AsmError> {
         self.field(name)
-            .ok_or_else(|| self.site.error(path, format!("[{}] requires '{name}'", self.name)))
+            .ok_or_else(|| self.site.error(source, format!("[{}] requires '{name}'", self.name)))
     }
 }
 
@@ -60,7 +76,7 @@ struct Rule {
 
 #[derive(Debug, Clone)]
 pub(crate) struct LinkerLayout {
-    path: String,
+    source: LayoutSource,
     site: Site,
     entry: Option<(String, Site)>,
     regions: Vec<Region>,
@@ -77,22 +93,22 @@ impl LinkerLayout {
     pub(crate) fn load(path: &str) -> Result<Self, AsmError> {
         diagnostics::phase("load_layout", || {
             let input = diagnostics::read_source(path)?;
-            diagnostics::with_source(path, &input, None, || Self::parse(path, &input))
+            Self::parse(LayoutSource { path: path.into(), input })
         })
     }
 
-    fn parse(path: &str, input: &str) -> Result<Self, AsmError> {
-        let (site, records) = parse_records(path, input)?;
+    fn parse(source: LayoutSource) -> Result<Self, AsmError> {
+        let (site, records) = parse_records(&source)?;
         let mut regions = Vec::new();
         let mut entry = None;
         for record in &records {
             if let Some(name) = record.name.strip_prefix("region.") {
-                let (origin, origin_site) = record.required(path, "origin")?;
-                let (length, length_site) = record.required(path, "length")?;
-                let origin = number(path, origin_site, "origin", origin)?;
-                let length = number(path, length_site, "length", length)?;
+                let (origin, origin_site) = record.required(&source, "origin")?;
+                let (length, length_site) = record.required(&source, "length")?;
+                let origin = number(&source, origin_site, "origin", origin)?;
+                let length = number(&source, length_site, "length", length)?;
                 let end = origin.checked_add(length).filter(|end| *end > origin).ok_or_else(
-                    || length_site.error(path, "region length is zero or its address range overflows"),
+                    || length_site.error(&source, "region length is zero or its address range overflows"),
                 )?;
                 regions.push(Region { name: name.into(), origin, end, site: record.site.clone() });
             } else if let ("layout", Some((value, site))) = (record.name, record.field("entry")) {
@@ -102,7 +118,7 @@ impl LinkerLayout {
         regions.sort_by_key(|region| region.origin);
         for pair in regions.windows(2) {
             if pair[1].origin < pair[0].end {
-                return Err(pair[1].site.error(path, format!(
+                return Err(pair[1].site.error(&source, format!(
                     "region '{}' overlaps region '{}'", pair[1].name, pair[0].name,
                 )));
             }
@@ -111,16 +127,16 @@ impl LinkerLayout {
         let mut rules = Vec::new();
         for record in &records {
             let Some(section) = section_kind(record.name) else { continue };
-            let (name, region_site) = record.required(path, "region")?;
+            let (name, region_site) = record.required(&source, "region")?;
             let region = regions.iter().position(|region| region.name == name)
-                .ok_or_else(|| region_site.error(path, format!("unknown region '{name}'")))?;
+                .ok_or_else(|| region_site.error(&source, format!("unknown region '{name}'")))?;
             let address = record.field("address")
-                .map(|(value, site)| number(path, site, "address", value).map(|n| (n, site.clone())))
+                .map(|(value, site)| number(&source, site, "address", value).map(|n| (n, site.clone())))
                 .transpose()?;
             let alignment = if let Some((value, site)) = record.field("align") {
-                let alignment = number(path, site, "align", value)?;
+                let alignment = number(&source, site, "align", value)?;
                 if alignment < PAGE_SIZE || !alignment.is_power_of_two() {
-                    return Err(site.error(path, "align must be a power of two of at least 4096 bytes"));
+                    return Err(site.error(&source, "align must be a power of two of at least 4096 bytes"));
                 }
                 alignment
             } else {
@@ -129,14 +145,14 @@ impl LinkerLayout {
             rules.push(Rule { section, region, address, alignment, site: record.site.clone() });
         }
         if !rules.iter().any(|rule| rule.section == SectionType::Text) {
-            return Err(site.error(path, "expected a [section.text] rule"));
+            return Err(site.error(&source, "expected a [section.text] rule"));
         }
 
-        Ok(Self { path: path.into(), site, entry, regions, rules })
+        Ok(Self { source, site, entry, regions, rules })
     }
 
     pub(crate) fn error(&self, message: impl AsRef<str>) -> AsmError {
-        self.site.error(&self.path, message)
+        self.site.error(&self.source, message)
     }
 
     pub(crate) fn entry(&self) -> Option<&str> {
@@ -145,7 +161,7 @@ impl LinkerLayout {
 
     pub(crate) fn entry_error(&self, message: impl AsRef<str>) -> AsmError {
         let site = self.entry.as_ref().map_or(&self.site, |(_, site)| site);
-        site.error(&self.path, message)
+        site.error(&self.source, message)
     }
 
     pub(crate) fn maps(&self, section: &SectionType) -> bool {
@@ -188,7 +204,7 @@ impl LinkerLayout {
         let mut cursors = Vec::with_capacity(self.regions.len());
         for region in &self.regions {
             if region.end - 1 > max_address {
-                return Err(region.site.error(&self.path, format!("region '{}' exceeds target address width", region.name)));
+                return Err(region.site.error(&self.source, format!("region '{}' exceeds target address width", region.name)));
             }
             cursors.push(region.origin);
         }
@@ -201,23 +217,23 @@ impl LinkerLayout {
                 Some((address, site)) => (*address, site),
                 None => (
                     align_up(*cursor, rule.alignment).ok_or_else(
-                        || rule.site.error(&self.path, format!("{name} alignment overflows")),
+                        || rule.site.error(&self.source, format!("{name} alignment overflows")),
                     )?,
                     &rule.site,
                 ),
             };
             if address & (rule.alignment - 1) != 0 {
-                return Err(site.error(&self.path, format!("{name} address is not aligned to {:#x}", rule.alignment)));
+                return Err(site.error(&self.source, format!("{name} address is not aligned to {:#x}", rule.alignment)));
             }
             if address < region.origin || address > max_address || address > region.end {
-                return Err(site.error(&self.path, format!("{name} address is outside region '{}'", region.name)));
+                return Err(site.error(&self.source, format!("{name} address is outside region '{}'", region.name)));
             }
             if address < *cursor {
-                return Err(site.error(&self.path, format!("{name} overlaps or precedes the previous placement in '{}'", region.name)));
+                return Err(site.error(&self.source, format!("{name} overlaps or precedes the previous placement in '{}'", region.name)));
             }
-            let size = diagnostics::at_source(site.span.clone(), || measure(&rule.section, address))?;
+            let size = measure(&rule.section, address).map_err(|error| site.annotate(&self.source, error))?;
             *cursor = address.checked_add(size).filter(|end| *end <= region.end)
-                .ok_or_else(|| site.error(&self.path, format!("{name} does not fit in region '{}'", region.name)))?;
+                .ok_or_else(|| site.error(&self.source, format!("{name} does not fit in region '{}'", region.name)))?;
             placed.push(PlacedSection { section: rule.section.clone(), address, size });
         }
         Ok(placed)
@@ -228,13 +244,13 @@ pub(crate) fn align_up(value: u64, alignment: u64) -> Option<u64> {
     value.checked_add(value.wrapping_neg() & (alignment - 1))
 }
 
-fn number(path: &str, site: &Site, field: &str, value: &str) -> Result<u64, AsmError> {
+fn number(source: &LayoutSource, site: &Site, field: &str, value: &str) -> Result<u64, AsmError> {
     let parsed = if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
         u64::from_str_radix(hex, 16)
     } else {
         value.parse()
     };
-    parsed.map_err(|_| site.error(path, format!("'{field}' must be an unsigned decimal or hexadecimal integer")))
+    parsed.map_err(|_| site.error(source, format!("'{field}' must be an unsigned decimal or hexadecimal integer")))
 }
 
 fn section_kind(name: &str) -> Option<SectionType> {
@@ -274,21 +290,18 @@ fn fence(line: &str) -> Option<(u8, usize, &str)> {
     (count >= 3).then(|| (marker, count, trimmed[count..].trim()))
 }
 
-fn parse_records<'a>(path: &str, input: &'a str) -> Result<(Site, Vec<Record<'a>>), AsmError> {
+fn parse_records(source: &LayoutSource) -> Result<(Site, Vec<Record<'_>>), AsmError> {
     let mut opener = None;
     let mut active: Option<(u8, usize, bool)> = None;
     let mut outside_comment = false;
-    let mut records: Vec<Record<'a>> = Vec::new();
+    let mut records: Vec<Record<'_>> = Vec::new();
     let mut offset = 0;
-    for (index, raw) in input.split_inclusive('\n').enumerate() {
+    for (index, raw) in source.input.split_inclusive('\n').enumerate() {
         let start = offset;
         offset += raw.len();
         let line = raw.trim_end_matches(['\r', '\n']);
+        let site = || Site { line: index + 1, start, end: start + line.len() };
         let line = if index == 0 { line.strip_prefix('\u{feff}').unwrap_or(line) } else { line };
-        let site = || Ok::<_, AsmError>(Site {
-            line: index + 1,
-            span: diagnostics::source_span(input, start, start + raw.trim_end_matches(['\r', '\n']).len())?,
-        });
         if let Some((marker, count, is_layout)) = active {
             if fence(line).is_some_and(|(m, n, info)| m == marker && n >= count && info.is_empty()) {
                 active = None;
@@ -308,12 +321,12 @@ fn parse_records<'a>(path: &str, input: &'a str) -> Result<(Site, Vec<Record<'a>
                 }
                 let is_layout = info == "r5ld-v1";
                 if !is_layout && info.starts_with("r5ld-") {
-                    return Err(site()?.error(path, format!("unsupported layout fence '{info}'; expected r5ld-v1")));
+                    return Err(site().error(source, format!("unsupported layout fence '{info}'; expected r5ld-v1")));
                 }
                 if is_layout {
-                    let here = site()?;
+                    let here = site();
                     if opener.is_some() {
-                        return Err(here.error(path, "expected exactly one r5ld-v1 fence"));
+                        return Err(here.error(source, "expected exactly one r5ld-v1 fence"));
                     }
                     opener = Some(here);
                 }
@@ -326,35 +339,35 @@ fn parse_records<'a>(path: &str, input: &'a str) -> Result<(Site, Vec<Record<'a>
         if content.is_empty() || content.starts_with(['#', ';']) {
             continue;
         }
-        let site = site()?;
+        let site = site();
         if let Some(name) = content.strip_prefix('[').and_then(|name| name.strip_suffix(']')) {
             if allowed_fields(name).is_none() {
-                return Err(site.error(path, format!("unknown layout record '[{name}]'")));
+                return Err(site.error(source, format!("unknown layout record '[{name}]'")));
             }
             if records.iter().any(|record| record.name == name) {
-                return Err(site.error(path, format!("duplicate layout record '[{name}]'")));
+                return Err(site.error(source, format!("duplicate layout record '[{name}]'")));
             }
             records.push(Record { name, site, fields: Vec::new() });
         } else {
             let (key, value) = content.split_once('=').map(|(key, value)| (key.trim(), value.trim()))
                 .filter(|(key, value)| !key.is_empty() && !value.is_empty())
-                .ok_or_else(|| site.error(path, "expected '[record]' or 'key = value'"))?;
-            let record = records.last_mut().ok_or_else(|| site.error(path, "expected a layout record before fields"))?;
+                .ok_or_else(|| site.error(source, "expected '[record]' or 'key = value'"))?;
+            let record = records.last_mut().ok_or_else(|| site.error(source, "expected a layout record before fields"))?;
             if !allowed_fields(record.name).is_some_and(|fields| fields.contains(&key)) {
-                return Err(site.error(path, format!("unknown field '{key}' in [{}]", record.name)));
+                return Err(site.error(source, format!("unknown field '{key}' in [{}]", record.name)));
             }
             if record.field(key).is_some() {
-                return Err(site.error(path, format!("duplicate field '{key}' in [{}]", record.name)));
+                return Err(site.error(source, format!("duplicate field '{key}' in [{}]", record.name)));
             }
             record.fields.push((key, value, site));
         }
     }
     let Some(opener) = opener else {
-        let start = Site { line: 1, span: diagnostics::source_span(input, 0, 0)? };
-        return Err(start.error(path, "expected one r5ld-v1 fence"));
+        let start = Site { line: 1, start: 0, end: 0 };
+        return Err(start.error(source, "expected one r5ld-v1 fence"));
     };
     if active.is_some_and(|(_, _, is_layout)| is_layout) {
-        return Err(opener.error(path, "unterminated r5ld-v1 fence"));
+        return Err(opener.error(source, "unterminated r5ld-v1 fence"));
     }
     Ok((opener, records))
 }
