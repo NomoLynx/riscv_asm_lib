@@ -96,7 +96,6 @@ dependencies = [
  "log4rs",
  "parser_json",
  "rust_macro",
- "xml-rs",
 ]
 
 [[package]]
@@ -424,7 +423,6 @@ dependencies = [
  "pest_derive",
  "pest_generator",
  "rust_macro",
- "xml-rs",
 ]
 
 [[package]]
@@ -541,9 +539,7 @@ dependencies = [
 name = "riscv_asm_lib"
 version = "0.9.0"
 dependencies = [
- "chrono",
  "core_utils",
- "libc",
  "minijinja",
  "object",
  "parser_lib",
@@ -559,7 +555,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.96",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -696,6 +692,17 @@ name = "syn"
 version = "2.0.96"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5d0adab1ae378d7f53bdebc67a39f1f151407ef230f0ce2883572f5d8985c80"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
+
+[[package]]
+name = "syn"
+version = "3.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1009,12 +1016,6 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
-
-[[package]]
-name = "xml-rs"
-version = "0.8.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a56c84a8ccd4258aed21c92f70c0f6dea75356b6892ae27c24139da456f9336"
 
 [[package]]
 name = "zerocopy"
