@@ -1,8 +1,10 @@
+use core_utils::filesystem::FileExtension::Mermaid;
 use core_utils::filesystem::*;
 use core_utils::diagnostics::{current_reporter, run_stage, Reporter};
 use parser_lib::csv::parse_csv_file;
 use parser_lib::mermaid_flow::parse_flowchart_from_path;
 use parser_lib::mermaid_state::parse_state_graph;
+use parser_lib::mermaid_type::*;
 use pest::Parser;
 
 use core_utils::debug::*;
@@ -11,6 +13,7 @@ use pest::error::InputLocation;
 use crate::r5asm::asm_solution::CompileFileAction;
 use crate::r5asm::foreign_data::csv_data::CSVData;
 use crate::r5asm::foreign_data::flowchart_data::FlowchartAsm;
+use crate::r5asm::foreign_data::packet_data::get_offsets_from_packet_section;
 use crate::r5asm::foreign_data::*;
 use crate::r5asm::state_machine_code::from_state1_to_asm;
 
@@ -546,17 +549,12 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
                 }
             }
             else {
-                match parse_state_graph(file_content) {
-                    Ok(state) => from_state1_to_asm(&state),
-                    Err(state_error) => {
-                        match parser_lib::mermaid_packet::parse_str(file_content) {
-                            Ok(_) => generate_equ_statements_from_packet(&file)
-                                .map(|data| format!(".data\r\n{}", data.join("\r\n")))
-                                .map_err(|error| AsmError::GeneralError((file!(), line!()).into(), format!("Packet companion: {error:?}"))),
-                            Err(packet_error) => Err(AsmError::GeneralError((file!(), line!()).into(),
-                                format!("Unsupported Mermaid companion; state: {state_error:?}; packet: {packet_error:?}"))),
-                        }
-                    }
+                let mermaid_type = MermaidType::get_mermaid_type_from_string_content(file_content);
+                match mermaid_type {
+                    Some(MermaidType::State(state)) => from_state1_to_asm(&state),
+                    Some(MermaidType::Sequence(seq)) => todo!(),
+                    Some(MermaidType::Packet(packet)) => Ok(get_offsets_from_packet_section(&packet)),
+                    _ => Err(AsmError::GeneralError((file!(), line!()).into(), format!("Unsupported Mermaid type for file: {file:?}"))),
                 }
             }
             })?;
