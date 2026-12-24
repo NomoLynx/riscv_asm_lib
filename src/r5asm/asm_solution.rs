@@ -518,6 +518,26 @@ impl ASMSolution {
             .or_else(|| properties.get("start_address"))
             .or_else(|| properties.get("linker_start_address"));
 
+        let layout_error = |message: &str| {
+            AsmError::GeneralError((file!(), line!()).into(), format!("{ini_file_path}: {message}"))
+        };
+        let linker_properties = ini.get_properties_under_section("linker");
+        let mut layouts = linker_properties.iter().filter(|property| property.get_name().trim() == "layout");
+        if let Some(property) = layouts.next() {
+            if layouts.next().is_some() {
+                return Err(layout_error("duplicate [linker] layout"));
+            }
+            if virtual_address.is_some() {
+                return Err(layout_error("[linker] layout conflicts with virtual_address_start or start_address"));
+            }
+            let value = property.get_value().trim();
+            if value.is_empty() {
+                return Err(layout_error("[linker] layout requires a file path"));
+            }
+            let path = Self::resolve_ini_file_path(&ini_base_folder, value);
+            config.get_linker_config_mut().set_layout(super::linker_layout::LinkerLayout::load(&path)?);
+        }
+
         if let Some(value) = virtual_address {
             config
                 .get_linker_config_mut()

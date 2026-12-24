@@ -129,6 +129,9 @@ pub fn compile_relocatable(
     addresses: &[DataAddressRelocation],
     config: &mut CodeGenConfiguration,
 ) -> Result<Vec<u8>, String> {
+    if config.get_linker_config().layout().is_some() {
+        return Err(object_error("Markdown layouts require a whole-program static executable, not a relocatable object"));
+    }
     if *config.get_build_target() != 8 {
         return Err(object_error("relocatable C objects currently require RV64"));
     }

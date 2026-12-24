@@ -19,6 +19,7 @@ use super::imm::Imm;
 use super::imm_macro::ImmMacro;
 use super::instruction::Instruction;
 use super::label_offset::{LabelOffsetTable, LabelOffsetTableEntry, LabelTable};
+use super::linker_layout::{self, LinkerLayout, PAGE_SIZE};
 use super::elf_file::code_section::CodeSection;
 use super::elf_file::data_section::ReadOnlySection;
 use super::elf_file::data_section::DataSection;
@@ -464,7 +465,8 @@ impl AsmProgram {
             if section.get_section_type() == SectionType::Text {
                 section.set_offset(current_text_offset);
                 section.update_offset_checked()?;
-                current_text_offset += section.get_section_length();
+                current_text_offset = current_text_offset.checked_add(section.get_section_length())
+                    .ok_or_else(Section::address_overflow)?;
             } else {
                 section.set_offset(0);
                 section.update_item_offset()?;
@@ -528,11 +530,8 @@ impl AsmProgram {
                         seq += 1;
                     }
                 }
-                if let Some(align) = item.get_align() {
-                    cursor += super::calculate_padding(cursor as u64, align) as usize;
-                } else {
-                    cursor += item.get_item().get_size()?;
-                }
+                cursor = cursor.checked_add(Section::item_size_at(item, cursor)?)
+                    .ok_or_else(Section::address_overflow)?;
             }
             per_section_offsets.push(offsets);
         }
@@ -614,8 +613,15 @@ impl AsmProgram {
         let equals = self.get_equals();
         let regs = Register::new();
         let build_target = *config.get_build_target();
-        let va_text_base = (config.get_linker_config().get_effective_virtual_address_start() as usize)
-            .wrapping_add(0x1000);
+        let layout = config.get_linker_config().layout();
+        let scripted = layout.is_some();
+        let va_text_base = if let Some(layout) = layout {
+            self.validate_layout_mode(config, layout)?;
+            let address = layout.text_address(build_target, |kind, address| self.place_scripted_section(kind, address))?;
+            usize::try_from(address).map_err(|_| layout.error("text address exceeds the host address width"))?
+        } else {
+            (config.get_linker_config().get_effective_virtual_address_start() as usize).wrapping_add(0x1000)
+        };
 
         for section in self.sections.iter_mut() {
             if section.get_section_type() == SectionType::Text {
@@ -703,11 +709,17 @@ impl AsmProgram {
             self.update_all_section_offsets_with_text_base(0)?;
         }
 
+        if scripted {
+            // Size scripted text only after any instruction elision.
+            diagnostics::phase("optimize", || self.third_round_inner(true))?;
+            self.update_all_section_offsets_with_text_base(0)?;
+        }
+
         // Resolve symbolic branches and jumps across the unified `.text` section sequence,
         // then run a monotonic fixed-point widening pass for both > ±1 MiB `jal` and RVC range overflow.
-        let has_high_align = self.has_text_align_above_page();
+        let simulate_va = scripted || self.has_text_align_above_page();
         let initial_labels = self.generate_unified_text_labels();
-        let initial_va_sim = if has_high_align {
+        let initial_va_sim = if simulate_va {
             Some(self.simulate_text_offsets_and_labels(va_text_base)?)
         } else {
             None
@@ -743,7 +755,7 @@ impl AsmProgram {
                         let va_cur = va_offs[text_ord][orig_item_idx];
                         va_lbls
                             .get_single_label_offset_checked(lbl, Some(va_cur))?
-                            .map(|t| t as i64 - va_cur as i64)
+                            .map(|t| (t as i64).wrapping_sub(va_cur as i64))
                     } else {
                         None
                     };
@@ -789,7 +801,7 @@ impl AsmProgram {
         loop {
             self.update_all_section_offsets_with_text_base(0)?;
             let stabilized_labels = self.generate_unified_text_labels();
-            let va_sim = if has_high_align {
+            let va_sim = if simulate_va {
                 Some(self.simulate_text_offsets_and_labels(va_text_base)?)
             } else {
                 None
@@ -814,7 +826,7 @@ impl AsmProgram {
                         let va_cur = va_offs[text_ord][entry.item_idx];
                         va_lbls
                             .get_single_label_offset_checked(&entry.label, Some(va_cur))?
-                            .map(|t| t as i64 - va_cur as i64)
+                            .map(|t| (t as i64).wrapping_sub(va_cur as i64))
                     } else {
                         None
                     };
@@ -939,10 +951,10 @@ impl AsmProgram {
 
     /// mainly for optimization
     pub (crate) fn third_round(&mut self) -> Result<(), AsmError> {
-        diagnostics::phase("optimize", || self.third_round_inner())
+        diagnostics::phase("optimize", || self.third_round_inner(false))
     }
 
-    fn third_round_inner(&mut self) -> Result<(), AsmError> {
+    fn third_round_inner(&mut self, scripted: bool) -> Result<(), AsmError> {
         if unsafe { !OPTIMIZE_CODE_GEN } {
             return Ok(())
         }
@@ -963,6 +975,7 @@ impl AsmProgram {
                                     | BasicInstructionExtensions::RvSysCmoQInstructions
                             )
                                 && n.get_op_code()? == OpCode::Addi
+                                && (!scripted || n.rel_fun.is_none())
                                 && n.imm_to_u32()? == 0
                             {
                                 diagnostics::transformation(source, "elide_zero_addi", || {
@@ -977,6 +990,9 @@ impl AsmProgram {
                         }
                         None => {}
                     }
+                }
+                if scripted {
+                    section.get_all_items_mut().retain(|item| item.get_inc().is_none_or(|inc| inc.is_generate));
                 }
             }
         }
@@ -1398,10 +1414,10 @@ impl AsmProgram {
     /// the virtual address is real value after consider label, register and external symbols
     /// this value is used to generate the final binary code
     pub (crate) fn update_label_virtual_address(&mut self, dynamic_structure:Option<&ELFDynamicStructure>) -> Result<(), AsmError> {
-        diagnostics::phase("resolve_symbols", || self.update_label_virtual_address_inner(dynamic_structure))
+        diagnostics::phase("resolve_symbols", || self.update_label_virtual_address_inner(dynamic_structure, false))
     }
 
-    fn update_label_virtual_address_inner(&mut self, dynamic_structure:Option<&ELFDynamicStructure>) -> Result<(), AsmError> {
+    fn update_label_virtual_address_inner(&mut self, dynamic_structure:Option<&ELFDynamicStructure>, scripted: bool) -> Result<(), AsmError> {
         let mut external_symbols = self.get_external_symbols();
 
         // update external symbol virtual address
@@ -1424,18 +1440,29 @@ impl AsmProgram {
                     .get_inc()
                     .and_then(|i| i.symbolic_branch_target.as_ref())
                     .and_then(|sym| text_labels.get_offset(sym, current_offset, None))
-                    .map(|target_va| target_va as i64 - current_offset as i64);
+                    .map(|target_va| target_va as i128 - current_offset as i128);
                 if let Some(disp) = symbolic_disp {
                     if let Some(instruction) = inc.get_inc_mut() {
+                        if scripted {
+                            diagnostics::at_source(source.clone(), || instruction.check_layout_branch(disp))?;
+                        }
+                        let disp = disp as i64;
                         instruction.set_imm_value(&disp.to_string());
                         instruction.set_virtual_address(disp as u32);
                     }
                     core_utils::diagnostics::event_with_source(core_utils::diagnostics::EventKind::Layout, "instruction address bound", source, || {
-                        core_utils::diagnostics::details_object([("offset", current_offset.into()), ("value", disp.into())])
+                        core_utils::diagnostics::details_object([("offset", current_offset.into()), ("value", (disp as i64).into())])
                     });
                     continue;
                 }
-                let virtual_offset = diagnostics::at_source(source.clone(), || inc.get_imm_value(&labels, &regs, &external_symbols))?;
+                let virtual_offset = diagnostics::at_source(source.clone(), || {
+                    if scripted {
+                        if let Some(value) = inc.layout_immediate(&labels)? {
+                            return Ok(value);
+                        }
+                    }
+                    inc.get_imm_value(&labels, &regs, &external_symbols)
+                })?;
                 core_utils::diagnostics::event_with_source(core_utils::diagnostics::EventKind::Layout, "instruction address bound", source, || {
                     core_utils::diagnostics::details_object([("offset", inc.get_offset().into()), ("value", virtual_offset.into())])
                 });
@@ -1565,6 +1592,65 @@ impl AsmProgram {
         Ok(segment_headers)
     }
 
+    fn validate_layout_mode(&self, config: &CodeGenConfiguration, layout: &LinkerLayout) -> Result<(), AsmError> {
+        let linker = config.get_linker_config();
+        if linker.get_is_build_lib() || !linker.get_needed_libs().is_empty() || self.need_dynamic_structure_with_config(config) {
+            return Err(layout.error("r5ld-v1 only supports whole-program static executables"));
+        }
+        for section in self.sections.iter().filter(|section| !section.get_all_items().is_empty()) {
+            let kind = section.get_section_type();
+            if !layout.maps(&kind) {
+                return Err(layout.error(format!("no placement rule for {}", kind.generate_code_string())));
+            }
+        }
+        Ok(())
+    }
+
+    fn place_scripted_section(&mut self, kind: &SectionType, address: u64) -> Result<u64, AsmError> {
+        let start = usize::try_from(address).map_err(|_| Section::address_overflow())?;
+        let mut end = start;
+        for section in self.sections.iter_mut().filter(|section| &section.get_section_type() == kind) {
+            section.set_offset(end);
+            section.update_offset_checked()?;
+            end = end.checked_add(section.get_section_length()).ok_or_else(Section::address_overflow)?;
+        }
+        Ok((end - start) as u64)
+    }
+
+    fn scripted_program_headers(&mut self, layout: &LinkerLayout, target: u8) -> Result<SegmentHeaderList, AsmError> {
+        let mut placements = layout.place(target, |kind, address| self.place_scripted_section(kind, address))?;
+        placements.sort_by_key(|section| section.address);
+        let mut headers = SegmentHeaderList::new();
+        let mut cursor = PAGE_SIZE;
+        for placement in placements.into_iter().filter(|section| section.size != 0) {
+            let (offset, file_size) = if placement.section == SectionType::Bss {
+                (0, 0)
+            } else {
+                let offset = linker_layout::align_up(cursor, PAGE_SIZE)
+                    .ok_or_else(|| layout.error("ELF file offset overflow"))?;
+                cursor = offset.checked_add(placement.size)
+                    .ok_or_else(|| layout.error("ELF file size overflow"))?;
+                (offset, placement.size)
+            };
+            if target == 4 && (placement.size > u64::from(u32::MAX) || cursor > u64::from(u32::MAX)) {
+                return Err(layout.error("ELF32 segment size or file offset exceeds 32 bits"));
+            }
+            let header = ProgramHeader::new2(
+                placement.section.clone(), offset, placement.address, file_size, placement.size, PAGE_SIZE,
+            );
+            core_utils::diagnostics::event(core_utils::diagnostics::EventKind::Layout, "section placed", || {
+                core_utils::diagnostics::details_object([
+                    ("section", placement.section.generate_code_string().into()),
+                    ("address", placement.address.into()),
+                    ("file_offset", offset.into()),
+                    ("bytes", placement.size.into()),
+                ])
+            });
+            headers.add((header, placement.section).into());
+        }
+        Ok(headers)
+    }
+
     /// this function performs two actions:
     /// - generate segment headers 
     /// - and set the virtual address for each section in the dynamic structure
@@ -1661,6 +1747,26 @@ impl AsmProgram {
         }
     }
 
+    fn scripted_entry(&self, layout: &LinkerLayout, text: Option<&ProgramHeader>) -> Result<u64, AsmError> {
+        let labels = self.get_labels()?;
+        let name = match layout.entry() {
+            Some(name) => name,
+            None if labels.get_checked("_start")?.is_some() => "_start",
+            None => "main",
+        };
+        let invalid = || layout.entry_error(format!("entry '{name}' must name a label in executable text"));
+        let label = labels.get_checked(name)?.ok_or_else(invalid)?;
+        let text = text.ok_or_else(invalid)?;
+        let address = label.get_offset() as u64;
+        if address & 1 != 0
+            || !address.checked_sub(text.get_virtual_address()).is_some_and(|offset| offset < text.get_memory_size())
+            || !self.get_txt_sections().iter().any(|section| section.get_all_items().iter().any(|item| std::ptr::eq(item, label)))
+        {
+            return Err(invalid());
+        }
+        Ok(address)
+    }
+
     fn set_compact_elf_flag(&self, elf_file:&mut ElfFile) -> Result<(), AsmError> {
         for item in self.get_text_section_items() {
             if let Some(inc) = item.get_inc() {
@@ -1713,32 +1819,55 @@ impl AsmProgram {
         if self.calculate_options().has_rve() {
             elf_file.header.set_e_flags((elf_file.header.get_e_flags() & !0x6) | 0x8);
         }
-        elf_file.set_entry_point(self.get_entry_address2()? as u64);
-        let text_segment = & segment_headers[SectionType::Text];
-        let data_segment = & segment_headers[SectionType::Data];
-        let bss_segment = & segment_headers[SectionType::Bss];
-        let ro_segment = & segment_headers[SectionType::Readonlydata];
-
-         // add program headers
-        if text_segment.get_memory_size() > 0 {
-            let code: CodeSection = code_bin.into();
-            elf_file.add_code_section(code, text_segment.get_virtual_address());
-        }
-        if data_segment.get_memory_size() > 0 {
-            elf_file.add_data_section(data_bin_data.into(), data_segment.get_virtual_address());
-        }
-        if bss_segment.get_memory_size() > 0 {
-            elf_file.add_bss_section(bss_segment.get_virtual_address(), bss_segment.get_memory_size());
-        }
-        if ro_segment.get_memory_size() > 0 {
-            elf_file.add_read_only_section(rodata_bin_data.into(), ro_segment.get_virtual_address());
-        }
+        let offset = if let Some(layout) = config.get_linker_config().layout() {
+            elf_file.set_entry_point(self.scripted_entry(layout, segment_headers.get_segment_header(&SectionType::Text))?);
+            let mut text = CodeSection::from(code_bin).into_data();
+            let mut data = super::elf_file::data_section::DataSection::from(data_bin_data).into_data();
+            let mut rodata = ReadOnlySection::from(rodata_bin_data).into_data();
+            for (kind, header) in segment_headers.iter() {
+                let bytes = match kind {
+                    SectionType::Text => std::mem::take(&mut text),
+                    SectionType::Data => std::mem::take(&mut data),
+                    SectionType::Readonlydata => std::mem::take(&mut rodata),
+                    SectionType::Bss => Vec::new(),
+                    _ => return Err(layout.error(format!("unexpected static section {}", kind.generate_code_string()))),
+                };
+                if bytes.len() as u64 != header.get_file_size() {
+                    return Err(layout.error(format!("{} encoded {} bytes, but placement requires {}", kind.generate_code_string(), bytes.len(), header.get_file_size())));
+                }
+                elf_file.add_placed_load(*header, bytes);
+            }
+            let count = (segment_headers.len() + 1) as u64;
+            if *config.get_build_target() == 4 {
+                52 + count * 32
+            } else {
+                ELFHeader::SERIALIZED_SIZE as u64 + count * ProgramHeader::SERIALIZED_SIZE as u64
+            }
+        } else {
+            elf_file.set_entry_point(self.get_entry_address2()? as u64);
+            let text_segment = &segment_headers[SectionType::Text];
+            let data_segment = &segment_headers[SectionType::Data];
+            let bss_segment = &segment_headers[SectionType::Bss];
+            let ro_segment = &segment_headers[SectionType::Readonlydata];
+            if text_segment.get_memory_size() > 0 {
+                elf_file.add_code_section(code_bin.into(), text_segment.get_virtual_address());
+            }
+            if data_segment.get_memory_size() > 0 {
+                elf_file.add_data_section(data_bin_data.into(), data_segment.get_virtual_address());
+            }
+            if bss_segment.get_memory_size() > 0 {
+                elf_file.add_bss_section(bss_segment.get_virtual_address(), bss_segment.get_memory_size());
+            }
+            if ro_segment.get_memory_size() > 0 {
+                elf_file.add_read_only_section(rodata_bin_data.into(), ro_segment.get_virtual_address());
+            }
+            (segment_headers.len() * ProgramHeader::SERIALIZED_SIZE) as u64 + ELFHeader::SERIALIZED_SIZE as u64
+        };
 
         // add note section
         // note section is added to the beginning of the file
         // because loader won't load the note section into memory, so it won't cause problem for the virtual address of other section, 
         // and it can make sure the note section is always at a fixed location in the file which is easier for linker to find and update
-        let offset = (segment_headers.len() * ProgramHeader::SERIALIZED_SIZE) as u64 + ELFHeader::SERIALIZED_SIZE as u64; // after all program headers
         elf_file.add_note_section(config.get_note_section().clone(), offset);
 
         let labels = self.get_labels()?;
@@ -1963,8 +2092,15 @@ impl AsmProgram {
     }
 
     fn generate_binary_without_dynamic_structure(&mut self, config:&mut CodeGenConfiguration) -> Result<Vec<u8>, AsmError> {
-        let segment_headers = diagnostics::phase("layout_static", || self.generate_program_headers(config))?;
-        self.update_label_virtual_address(None)?;
+        let scripted = config.get_linker_config().layout().is_some();
+        let segment_headers = diagnostics::phase("layout_static", || {
+            if let Some(layout) = config.get_linker_config().layout() {
+                self.scripted_program_headers(layout, *config.get_build_target())
+            } else {
+                self.generate_program_headers(config)
+            }
+        })?;
+        diagnostics::phase("resolve_symbols", || self.update_label_virtual_address_inner(None, scripted))?;
         self.refresh_label_tables();
 
         let code_bin = diagnostics::phase("encode", || self.get_code_bin(*config.get_build_target()))?;
@@ -1992,6 +2128,9 @@ impl AsmProgram {
             self.ensure_htif_data_symbols()?;
         }
         let need_dynamic = self.need_dynamic_structure_with_config(config);
+        if let Some(layout) = config.get_linker_config().layout() {
+            self.validate_layout_mode(config, layout)?;
+        }
         if *config.get_build_target() == 4 && need_dynamic {
             return Err(AsmError::GeneralError((file!(), line!()).into(),
                 "RV32 output currently supports static executables only".to_string()));

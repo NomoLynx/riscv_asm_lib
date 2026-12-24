@@ -301,6 +301,73 @@ Relative paths are resolved from the INI file location, which makes it easy to a
 
 When `is_build_lib = false`, output naming follows the executable flow (`<main>.elf`). When `is_build_lib = true`, the library emits a shared-object style result (`<main>.so`).
 
+### Static section placement with a Markdown layout
+
+Set `layout = firmware.layout.md` under `[linker]` in a `.rvsln` file. The
+path is relative to the manifest. Do not also set `virtual_address_start`
+(or its alias `start_address`). Leaving out `layout` preserves the existing
+output. The layout applies to whole-program static RV32 and RV64 builds,
+including HTIF. Dynamic executables, shared libraries, and native `.o` linking
+do not use this format.
+
+A layout document contains exactly one top-level `r5ld-v1` fence. Write
+explanatory Markdown outside the fence; only its INI-style records are
+linker input. For example:
+
+````markdown
+# Firmware layout
+
+Leave room at the start of the code region for the boot environment.
+
+```r5ld-v1
+[layout]
+entry = boot
+
+[region.CODE]
+origin = 0x81000000
+length = 0x00100000
+
+[region.RAM]
+origin = 0x82000000
+length = 0x00100000
+
+[section.text]
+region = CODE
+address = 0x81004000
+align = 0x2000
+
+[section.rodata]
+region = CODE
+
+[section.data]
+region = RAM
+
+[section.bss]
+region = RAM
+```
+````
+
+Numbers are decimal or `0x` hexadecimal; `align` is in bytes. Map `.text`
+and every other section class used by the program. Regions must not overlap.
+Rules in a region are placed in declaration order, from low to high addresses.
+With no `address`, a rule starts at the next aligned address. The default
+alignment is 4 KiB; a larger power of two can align a section's memory address
+without increasing file padding. An explicit `address` must satisfy the
+alignment and region bounds exactly. Empty sections emit no load segment.
+Blank lines and full-line `#` and `;` comments are allowed inside the fence.
+
+`entry` names a label in executable text. Without it, the linker looks for
+`_start` and then `main`. Permissions stay derived from section type: RX text,
+R rodata, RW data and BSS. BSS reserves zero-initialized memory without file
+payload. The ELF records one memory address per segment (`p_paddr = p_vaddr`);
+file offsets are assigned independently. PC-relative references must still
+fit the RISC-V instruction or relocation that encodes them. Inspect the
+resolved segments with `readelf -h -l` or in the existing `linker.md` report
+artifact.
+
+This is not GNU `.ld` syntax. V1 does not support separate load addresses,
+input-section wildcards, expression-defined symbols, or custom program headers.
+
 ### Compilation reporting and checked writes
 
 `build_asm_with_reporter`, `build_asm_solution_with_reporter`, and

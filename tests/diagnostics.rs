@@ -1,3 +1,4 @@
+use object::{Object, ObjectSegment, ObjectSymbol};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,101 @@ fn diagnostics(report: &BuildReport) -> Vec<&Event> {
 }
 
 const PROGRAM: &str = ".text\n_start:\naddi s1, s1, 1\nli a0, 42\nli a7, 93\necall\n";
+
+const SCRIPTED_TEXT: &str = "[region.CODE]\norigin = 0x200000\nlength = 0x400000\n\n[section.text]\nregion = CODE\n";
+
+fn layout_manifest(dir: &TestDir, program: &str, layout: &str, settings: &str) -> PathBuf {
+    dir.write("layout.s", program);
+    fs::create_dir(dir.0.join("config")).unwrap();
+    dir.write("config/firmware.layout.md", layout);
+    dir.write("layout.rvsln", &format!(
+        "[asm]\nmain = layout.s\n[linker]\nlayout = config\\firmware.layout.md\n{settings}",
+    ))
+}
+
+#[test]
+fn linker_layout_preserves_markdown_diagnostic_locations() {
+    let dir = TestDir::new();
+    let layout = format!(
+        "# Layout\r\n\r\n````markdown\r\n```r5ld-v1\r\n```\r\n````\r\n\r\n```r5ld-v1\r\n{}\r\n```",
+        SCRIPTED_TEXT.replace("origin = 0x200000", "origin = 0x200000\norigin = 0x400000").replace('\n', "\r\n"),
+    );
+    let manifest = layout_manifest(&dir, PROGRAM, &layout, "");
+    let output = dir.0.join("result.elf");
+    let outcome = build_asm_from_ini_with_report(text(&manifest), text(&output), &ReportOptions::default());
+    assert!(outcome.result.unwrap_err().get_error_message().contains("duplicate field 'origin'"));
+    let errors = diagnostics(&outcome.report);
+    assert_eq!(errors.len(), 1);
+    let span = errors[0].source.as_ref().unwrap();
+    let source = outcome.report.sources.iter().find(|source| source.id == span.source_id).unwrap();
+    assert!(source.name.ends_with("firmware.layout.md"));
+    assert_eq!(span.start.line, 11);
+    assert!(!output.exists());
+}
+
+#[test]
+fn linker_layout_rejects_unusable_requests_before_emitting_elf() {
+    let cases = [
+        (PROGRAM, SCRIPTED_TEXT.to_string(), "start_address = 0x200000\n", "conflicts"),
+        (PROGRAM, SCRIPTED_TEXT.to_string(), "is_build_lib = true\n", "only supports whole-program static"),
+        (".text\n.globl _start\n_start:\necall\n", SCRIPTED_TEXT.to_string(), "", "only supports whole-program static"),
+        (PROGRAM, format!("[layout]\nentry = missing\n{SCRIPTED_TEXT}"), "", "entry 'missing' must name a label in executable text"),
+        (PROGRAM, format!("{SCRIPTED_TEXT}address = 0x200004\n"), "", "not aligned"),
+        (PROGRAM, SCRIPTED_TEXT.replace("0x400000", "4"), "", "does not fit"),
+        (PROGRAM, SCRIPTED_TEXT.replace("0x200000", "0x100000000"), "[codegen]\nbuild_target = 4\n", "exceeds target address width"),
+        (".text\n_start:\necall\n.data\n.word 42\n", SCRIPTED_TEXT.into(), "", "no placement rule for .data"),
+        (
+            ".text\n_start:\nla t0, value\necall\n.data\nvalue:\n.word 42\n",
+            format!("{SCRIPTED_TEXT}[region.RAM]\norigin = 0x100201000\nlength = 0x1000\n[section.data]\nregion = RAM\n"),
+            "", "out of AUIPC range",
+        ),
+    ];
+    for (program, layout, settings, message) in cases {
+        let dir = TestDir::new();
+        let manifest = layout_manifest(&dir, program, &format!("```r5ld-v1\n{layout}```\n"), settings);
+        let output = dir.0.join("result.elf");
+        let outcome = build_asm_from_ini_with_report(text(&manifest), text(&output), &ReportOptions::default());
+        let error = outcome.result.unwrap_err().get_error_message();
+        assert!(error.contains(message), "expected {message:?}, got {error}");
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn linker_layout_uses_final_text_base_for_relaxation() {
+    let program = ".text\n_start:\ncall target\n.align 20\ntarget:\necall\n";
+    for (address, opcode) in [(0x200000, 0x17), (0x201000, 0x6f)] {
+        let dir = TestDir::new();
+        let layout = format!("```r5ld-v1\n{SCRIPTED_TEXT}address = {address:#x}\n```\n");
+        let manifest = layout_manifest(&dir, program, &layout, "");
+        let output = dir.0.join("result.elf");
+        let outcome = build_asm_from_ini_with_report(text(&manifest), text(&output), &ReportOptions::default());
+        outcome.result.unwrap();
+        let bytes = fs::read(output).unwrap();
+        let elf = object::File::parse(bytes.as_slice()).unwrap();
+        let text = elf.segments().find(|segment| segment.address() == address).unwrap();
+        let word = u32::from_le_bytes(text.data().unwrap()[..4].try_into().unwrap());
+        assert_eq!(elf.entry(), address);
+        assert_eq!(word & 0x7f, opcode);
+    }
+}
+
+#[test]
+fn linker_layout_keeps_htif_symbols_in_relocated_data() {
+    let dir = TestDir::new();
+    let layout = format!(
+        "```r5ld-v1\n{SCRIPTED_TEXT}[region.RAM]\norigin = 0x900000\nlength = 0x1000\n[section.data]\nregion = RAM\n```\n",
+    );
+    let manifest = layout_manifest(&dir, ".text\n.globl _start\n_start:\necall\n", &layout, "enable_htif = true\n");
+    let output = dir.0.join("result.elf");
+    let outcome = build_asm_from_ini_with_report(text(&manifest), text(&output), &ReportOptions::default());
+    outcome.result.unwrap();
+    let bytes = fs::read(output).unwrap();
+    let elf = object::File::parse(bytes.as_slice()).unwrap();
+    let symbols: Vec<_> = elf.symbols().filter_map(|s| Some((s.name().ok()?, s.address()))).collect();
+    assert!(symbols.contains(&("tohost", 0x900000)));
+    assert!(symbols.contains(&("fromhost", 0x900040)));
+}
 
 #[test]
 fn manifest_error_maps_to_the_original_second_file_and_column() {
