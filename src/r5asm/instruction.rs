@@ -213,6 +213,7 @@ pub struct Instruction {
     pub(super) operations : EmitOperation,
     pub(super) label_virtual_address : u32,   // this field be store imm or offset, it consolidate the value for machine code based on inc type
     pub(super) source_ranges: InstructionSourceRanges,
+    pub(super) indirect_low_anchor: bool,
     pub(super) zc_target_bytes: Option<u8>,
     pub(crate) symbolic_branch_target: Option<String>,
     pub(crate) far_jump_scratch: Option<String>,
@@ -1017,12 +1018,11 @@ impl Instruction {
         
         let extension_inc = inner.into_inner().nth(0).unwrap();
         let raw_inc_name = Self::get_inc(&extension_inc)?;
-        let raw_inc_name = if extension_inc.clone().into_inner().next()
-            .is_some_and(|opcode| opcode.as_rule() == Rule::base_integer_immediate_alias)
-        {
-            format!("{}i", raw_inc_name.to_ascii_lowercase())
-        } else {
-            raw_inc_name
+        let opcode_rule = extension_inc.clone().into_inner().next().map(|opcode| opcode.as_rule());
+        let raw_inc_name = match opcode_rule {
+            Some(Rule::base_integer_immediate_alias) => format!("{}i", raw_inc_name.to_ascii_lowercase()),
+            Some(Rule::indirect_jump_alias) => "jalr".to_string(),
+            _ => raw_inc_name,
         };
         let extention_type = 
             if inner_rule == Rule::pseudoinstructions { BasicInstructionExtensions::PseudoInstructions } 
@@ -1302,6 +1302,20 @@ impl Instruction {
                     [_, (Rule::registers, p), (Rule::relocation_function, p2), (Rule::registers, p1)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::relocation_function, p2)] =>
                         Ok([Self::new_r0_r1_rel(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
+                    [_, (Rule::registers, rd), (Rule::indirect_low_operand, lo), (Rule::registers, base)] |
+                    [_, (Rule::registers, rd), (Rule::registers, base), (Rule::indirect_low_operand, lo)] => {
+                        let mut instruction = Self::new_r0_r1_rel(inc_name, inc_type, extention_type, rd, base, lo);
+                        instruction.indirect_low_anchor = true;
+                        Ok(vec![instruction])
+                    }
+                    [(_, mnemonic), (Rule::registers, base), (Rule::indirect_low_operand, lo)] => {
+                        let mut instruction = Self::new(inc_name, inc_type, extention_type);
+                        instruction.set_r0_value(if mnemonic.as_str().eq_ignore_ascii_case("jr") { "x0" } else { "ra" });
+                        instruction.set_r1(base);
+                        instruction.set_rel_fun(lo);
+                        instruction.indirect_low_anchor = true;
+                        Ok(vec![instruction])
+                    }
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2), (Rule::option, option)] => 
                         Ok([Self::new_r0_r1_r2_option(inc_name, inc_type, extention_type, p, p1, p2, option)].to_vec()),
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2)] => 
@@ -2411,6 +2425,7 @@ impl Instruction {
             operations : EmitOperation::None,
             label_virtual_address : 0,
             source_ranges: InstructionSourceRanges::default(),
+            indirect_low_anchor: false,
             zc_target_bytes: None,
             symbolic_branch_target: None,
             far_jump_scratch: None,

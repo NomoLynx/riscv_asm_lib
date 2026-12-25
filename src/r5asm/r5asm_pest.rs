@@ -309,6 +309,10 @@ impl SectionItem2 {
     pub fn get_imm_value(&mut self, labels:&LabelOffsetTable, regs:&Register, external_symbols:&Vec<ExternalLabel>) -> Result<u32, AsmError> {
         let current_offset = self.get_offset2(labels);
         if let Some(inc) = self.get_inc_mut() {
+            if inc.indirect_low_anchor && inc.is_pcrel_lo() {
+                return Err(AsmError::GeneralError((file!(), line!()).into(),
+                    "indirect %pcrel_lo requires relocatable object output".to_string()));
+            }
             let mut v = inc.get_imm_value(labels, regs, external_symbols, current_offset)?;
 
             if inc.has_external_symbol(external_symbols) {

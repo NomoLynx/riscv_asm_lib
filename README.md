@@ -34,6 +34,10 @@ The current codebase includes the following updates and fixes:
   and selected immediate operands. With numeric immediate operands,
   GNU `add`, `and`, `sll`, and `srl` assemble as `addi`, `andi`, `slli`,
   and `srli`; their register forms are unchanged.
+- RV64 relocatable objects preserve explicit `%pcrel_lo(anchor)` operands
+  on indirect `jalr`/`jr`; direct ELF assembly rejects those forms.
+  Single-operand `.p2align` sets power-of-two layout alignment with zero
+  data padding or whole 4-byte NOPs in executable code.
 - Emit ELF binaries for executables and shared libraries.
 - Link bare-metal HTIF executables for RV32 (`ELF32`) and RV64 (`ELF64`) with automatic 64-byte-aligned `tohost`/`fromhost` `.data` allocation and static `.symtab`/`.strtab` emission.
 - Expand pseudo-instructions into real instructions during a second-round pass.

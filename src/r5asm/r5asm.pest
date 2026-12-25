@@ -108,7 +108,7 @@ sleb128_directive_name = { ".sleb128" }
 uleb128_directive = _{ #inc_name = uleb128_directive_name ~ expression }
 uleb128_directive_name = { ".uleb128" }
 
-p2align_directive = _{ #inc_name = p2align_directive_name ~ integer ~ ("pad_value" ~ "=" ~ "0")? ~ integer }
+p2align_directive = _{ #inc_name = p2align_directive_name ~ integer }
 p2align_directive_name = { ".p2align" }
 
 balign_directive = _{ #inc_name = balign_directive_name ~ integer ~ ("pad_value" ~ "=" ~ "0")? }
@@ -168,7 +168,8 @@ base_integer_instructions = {
     #inc_name = base_integer_instructions_compare_imm_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm |
     #inc_name = base_integer_instructions_compare_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs3 |                       //compare
     #inc_name = base_integer_instructions_branch_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm |   //branches
-    #inc_name = base_integer_instructions_jalr ~  rd ~ "," ~ ((rs1 ~ "," ~ imm) | (imm ~ "(" ~ rs1 ~ ")") | rs1 )  | 
+    #inc_name = base_integer_instructions_jalr ~ rd ~ "," ~ ((rs1 ~ "," ~ (imm | indirect_low_operand)) | ((imm | indirect_low_operand) ~ "(" ~ rs1 ~ ")") | rs1) |
+    #inc_name = indirect_jump_alias ~ rs1 ~ "," ~ indirect_low_operand |
     #inc_name = base_integer_instructions_jal ~ rd ~ ("," ~ rs1)? ~ "," ~ imm |               //jump
     #inc_name = base_integer_instructions_fence_inc ~ fence_iorw ~ "," ~ fence_iorw |
     #inc_name = base_integer_instructions_syc_incs |                             //synch
@@ -189,6 +190,7 @@ base_integer_instructions_compare_imm_incs = { (^"sltiu" | ^"slti") }
 base_integer_instructions_compare_incs = { (^"sltu" | ^"slt") }
 base_integer_instructions_branch_incs = { (^"beq" | ^"bne" | ^"bltu" | ^"blt" | ^"bgeu" | ^"bge" ) }
 base_integer_instructions_jalr = { ^"jalr" }
+indirect_jump_alias = { ^"jalr" | ^"jr" }
 base_integer_instructions_jal = { ^"jal" }
 base_integer_instructions_fence_inc = @{ ^"fence" ~ !("." | ASCII_ALPHANUMERIC | "_") }
 base_integer_instructions_syc_incs = @{ (^"fence.tso" | ^"fence.i" | ^"fence") ~ !("." | ASCII_ALPHANUMERIC | "_") }
@@ -834,6 +836,8 @@ relocation_function_arg = { symbol | number }
 relocation_function = {
     relocation_function_name ~ "(" ~ relocation_function_arg ~ ")"
 }
+indirect_low_operand = { pcrel_lo_name ~ "(" ~ symbol ~ ")" }
+pcrel_lo_name = { "%pcrel_lo" }
 
 rd = _{ registers }
 rs1 = _{ registers }

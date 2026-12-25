@@ -2006,6 +2006,8 @@ impl AsmProgram {
                             code_bin.push(directive.get_checked_word_data(&context)?);
                         } else if directive.get_name() == &DirectiveName::Align {
                             code_bin.push(MachineCode::new_bytes(vec![0; directive.get_directive_size()?]));
+                        } else if directive.get_name() == &DirectiveName::P2Align {
+                            code_bin.push(MachineCode::new_bytes(directive.p2align_padding(true)?));
                         }
                     }
                     _ => {}
