@@ -33,7 +33,9 @@ The current codebase includes the following updates and fixes:
   GNU-precedence integer expressions in base load/store displacements
   and selected immediate operands. With numeric immediate operands,
   GNU `add`, `and`, `sll`, and `srl` assemble as `addi`, `andi`, `slli`,
-  and `srli`; their register forms are unchanged.
+  and `srli`; their register forms are unchanged. A semicolon can separate
+  statements on the same line; it remains literal in strings and does not
+  terminate a `#` comment.
 - RV64 relocatable objects preserve explicit `%pcrel_lo(anchor)` operands
   on indirect `jalr`/`jr`; direct ELF assembly rejects those forms.
   Single-operand `.p2align` sets power-of-two layout alignment with zero

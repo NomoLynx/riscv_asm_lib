@@ -724,6 +724,23 @@ mod tests {
     }
 
     #[test]
+    fn object_semicolon_separators_preserve_operands_and_string_bytes() {
+        let assemble = |source| {
+            let mut config = CodeGenConfiguration::default();
+            let program = parse_asm(source, &mut config).unwrap();
+            compile_relocatable(&program, &HashSet::from(["entry".into()]), &[], &mut config).unwrap()
+        };
+        let baseline = ".option norelax\n.text\n.globl entry\nentry:\n addi a0, x0, 42\n ret\n.data\n .string \"a;b\"\n";
+        let separated = ".option norelax; .text; .globl entry; entry: addi a0, x0, 42; ret; # .data; ignored\n.data; .string \"a;b\";\n";
+        let object = read_object(&assemble(separated)).unwrap();
+        assert_eq!(assemble(separated), assemble(baseline));
+        assert!(object.sections.iter().any(|section| section.data.starts_with(b"a;b\0")));
+
+        let mut config = CodeGenConfiguration::default();
+        assert!(parse_asm(".text; entry: addi a0,; x0, 42\n", &mut config).is_err());
+    }
+
+    #[test]
     fn object_roundtrip_preserves_native_code_exports_and_address_relocations() {
         let mut config = CodeGenConfiguration::default();
         let source = parse_asm(
