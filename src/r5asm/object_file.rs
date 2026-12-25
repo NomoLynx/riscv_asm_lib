@@ -644,6 +644,24 @@ mod tests {
     }
 
     #[test]
+    fn gnu_immediate_aliases_match_gnu_encodings_and_keep_register_forms() {
+        let assemble = |source: &str| {
+            let mut config = CodeGenConfiguration::default();
+            let program = parse_asm(source, &mut config).map_err(object_error)?;
+            let bytes = compile_relocatable(&program, &HashSet::new(), &[], &mut config)?;
+            Ok::<_, String>(read_object(&bytes)?.sections.remove(0).data)
+        };
+        let code = assemble(
+            ".text\n and a0, t0, 2 * 21\n add a1, a2, 14*8 + 8\n\
+             sll t1, a4, 1 + 8 >> 2\n srl a2, a3, 8*8 -16\n AND a0, a1, a2\n",
+        ).unwrap();
+        let gnu_words = [0x02a2_f513u32, 0x0786_0593, 0x0037_1313, 0x0306_d613, 0x00c5_f533];
+        assert_eq!(code, gnu_words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>());
+        assert!(assemble(".text\n and a0, a1, 4095\n").unwrap_err().contains("out of 12-bit signed range"));
+        assert!(assemble(".text\n sll a0, a1, 64\n").unwrap_err().contains("shift amount"));
+    }
+
+    #[test]
     fn object_roundtrip_preserves_native_code_exports_and_address_relocations() {
         let mut config = CodeGenConfiguration::default();
         let source = parse_asm(

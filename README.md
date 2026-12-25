@@ -31,7 +31,9 @@ The current codebase includes the following updates and fixes:
   scoped numeric label references such as `1b` and `1f` in instruction
   operands (including `%pcrel_lo(1b)`), ordinary `.L` local symbols, and
   GNU-precedence integer expressions in base load/store displacements
-  and selected immediate operands.
+  and selected immediate operands. With numeric immediate operands,
+  GNU `add`, `and`, `sll`, and `srl` assemble as `addi`, `andi`, `slli`,
+  and `srli`; their register forms are unchanged.
 - Emit ELF binaries for executables and shared libraries.
 - Link bare-metal HTIF executables for RV32 (`ELF32`) and RV64 (`ELF64`) with automatic 64-byte-aligned `tohost`/`fromhost` `.data` allocation and static `.symtab`/`.strtab` emission.
 - Expand pseudo-instructions into real instructions during a second-round pass.

@@ -1017,6 +1017,13 @@ impl Instruction {
         
         let extension_inc = inner.into_inner().nth(0).unwrap();
         let raw_inc_name = Self::get_inc(&extension_inc)?;
+        let raw_inc_name = if extension_inc.clone().into_inner().next()
+            .is_some_and(|opcode| opcode.as_rule() == Rule::base_integer_immediate_alias)
+        {
+            format!("{}i", raw_inc_name.to_ascii_lowercase())
+        } else {
+            raw_inc_name
+        };
         let extention_type = 
             if inner_rule == Rule::pseudoinstructions { BasicInstructionExtensions::PseudoInstructions } 
             else { Self::get_inc_extension_type(&extension_inc)? };
