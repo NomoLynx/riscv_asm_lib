@@ -230,11 +230,13 @@ pub fn compile_relocatable(
                                 Some("%pcrel_lo" | "%pcrel_lo_la") => {
                                     let source = instruction.get_r1().cloned()
                                         .ok_or_else(|| object_error("PC-relative low relocation has no base register"))?;
-                                    let explicit_anchor = symbol_indices.get(&name).is_some_and(|&index| {
-                                        matches!(result.symbols[index].definition,
-                                            NativeSymbolDefinition::Section(section, position)
-                                                if high_sites.contains(&(section, position)))
-                                    });
+                                    // A generated %pcrel_lo_la operand names the target, not an anchor.
+                                    let explicit_anchor = instruction.rel_fun.as_deref() == Some("%pcrel_lo")
+                                        && symbol_indices.get(&name).is_some_and(|&index| {
+                                            matches!(result.symbols[index].definition,
+                                                NativeSymbolDefinition::Section(section, position)
+                                                    if high_sites.contains(&(section, position)))
+                                        });
                                     let anchor = explicit_anchor.then(|| name.clone())
                                         .or_else(|| high_pairs.get(&source)
                                             .filter(|(_, position)| position.checked_add(4) == Some(offset))
@@ -591,9 +593,9 @@ mod tests {
         let mut config = CodeGenConfiguration::default();
         let program = parse_asm(
             ".text\nentry:\n1:\n bne a0, a1, 1b\n bne a0, a1, 1f\n\
-             1:\n auipc t0, %pcrel_hi(.Lvalue)\n auipc t0, %pcrel_hi(.Lother)\n\
+             1:\n.Lhigh:\n auipc t0, %pcrel_hi(.Lvalue)\n auipc t0, %pcrel_hi(.Lother)\n\
              addi t1, t0, %pcrel_lo(1b)\n bleu a0, a1, .Ldone\n\
-             .Ldone:\n ret\n.rodata\n.Lvalue:\n .word 1\n.Lother:\n .word 2\n",
+             .Ldone:\n la t2, .Lhigh\n ret\n.rodata\n.Lvalue:\n .word 1\n.Lother:\n .word 2\n",
             &mut config,
         ).unwrap();
         let bytes = compile_relocatable(
@@ -610,6 +612,9 @@ mod tests {
         let anchor = &object.symbols[low.symbol];
         assert!(anchor.local);
         assert_eq!(anchor.definition, NativeSymbolDefinition::Section(0, 8));
+        let generated_low = object.relocations.iter()
+            .find(|r| r.kind == object::elf::R_RISCV_PCREL_LO12_I && r.offset == 28).unwrap();
+        assert_eq!(object.symbols[generated_low.symbol].definition, NativeSymbolDefinition::Section(0, 24));
 
         for (source, direction) in [
             (".text\n1:\n j 1f\n", "following"),
