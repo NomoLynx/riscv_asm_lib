@@ -1,9 +1,7 @@
-use core_utils::filesystem::FileExtension::Mermaid;
 use core_utils::filesystem::*;
 use core_utils::diagnostics::{current_reporter, run_stage, Reporter};
 use parser_lib::csv::parse_csv_file;
 use parser_lib::mermaid_flow::parse_flowchart_from_path;
-use parser_lib::mermaid_state::parse_state_graph;
 use parser_lib::mermaid_type::*;
 use pest::Parser;
 
@@ -14,6 +12,7 @@ use crate::r5asm::asm_solution::CompileFileAction;
 use crate::r5asm::foreign_data::csv_data::CSVData;
 use crate::r5asm::foreign_data::flowchart_data::FlowchartAsm;
 use crate::r5asm::foreign_data::packet_data::get_offsets_from_packet_section;
+use crate::r5asm::foreign_data::sequence_data::*;
 use crate::r5asm::foreign_data::*;
 use crate::r5asm::state_machine_code::from_state1_to_asm;
 
@@ -304,10 +303,17 @@ fn merge_companion(
             error
         })?;
         if !data.is_empty() {
-            let mut part = diagnostics::with_source(&format!("{file} [generated]"), &data, origin, || parse_asm(&data, config))?;
-            program.merge(&mut part);
-            input.push_str("\r\n\r\n");
-            input.push_str(&data);
+            let parse_result = diagnostics::with_source(&format!("{file} [generated]"), &data, origin, || parse_asm(&data, config));
+            if let Ok(mut part) = parse_result {
+                program.merge(&mut part);
+                input.push_str("\r\n\r\n");
+                input.push_str(&data);
+            }
+            else {
+                let err = parse_result.err().unwrap();
+                error_string(format!("error: {:?}", err));
+                return Err(err);
+            }
         }
         Ok(())
     }))
@@ -552,7 +558,7 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
                 let mermaid_type = MermaidType::get_mermaid_type_from_string_content(file_content);
                 match mermaid_type {
                     Some(MermaidType::State(state)) => from_state1_to_asm(&state),
-                    Some(MermaidType::Sequence(seq)) => todo!(),
+                    Some(MermaidType::Sequence(seq)) => Ok(get_seqdata_from_diagram(&seq, &file)),
                     Some(MermaidType::Packet(packet)) => Ok(get_offsets_from_packet_section(&packet)),
                     _ => Err(AsmError::GeneralError((file!(), line!()).into(), format!("Unsupported Mermaid type for file: {file:?}"))),
                 }
