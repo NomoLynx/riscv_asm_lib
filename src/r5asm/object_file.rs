@@ -132,11 +132,12 @@ pub fn compile_relocatable(
     if *config.get_build_target() != 8 {
         return Err(object_error("relocatable C objects currently require RV64"));
     }
+    let weak_symbols = source.weak_symbols();
     let mut program = parse_asm("", config).map_err(object_error)?;
     program.append_link_unit(&mut source.clone());
     let mut config = config.clone();
     config.set_optimize_to_compact_code(false);
-    program.second_round_with_compact(&mut config, false).map_err(object_error)?;
+    program.second_round_for_object(&mut config, &weak_symbols).map_err(object_error)?;
     for kind in [SectionType::Text, SectionType::Readonlydata, SectionType::Data, SectionType::Bss] {
         program.update_section(kind, 0);
     }
@@ -170,10 +171,11 @@ pub fn compile_relocatable(
                     return Err(object_error(format!("duplicate label '{label}'")));
                 }
                 symbol_indices.insert(label.clone(), result.symbols.len());
+                let weak = weak_symbols.contains(label.as_str());
                 result.symbols.push(NativeSymbol {
                     name: label.clone(),
                     kind: if kind == NativeSectionKind::Text { NativeSymbolKind::Function } else { NativeSymbolKind::Data },
-                    local: !exported.contains(label), weak: false, size: 0,
+                    local: !weak && !exported.contains(label), weak, size: 0,
                     definition: NativeSymbolDefinition::Section(index, item.get_offset() as u64),
                 });
             }
@@ -183,8 +185,9 @@ pub fn compile_relocatable(
                 if symbol_indices.insert(name.clone(), result.symbols.len()).is_some() {
                     return Err(object_error(format!("duplicate alias '{name}'")));
                 }
+                let weak = weak_symbols.contains(name.as_str());
                 result.symbols.push(NativeSymbol {
-                    name: name.clone(), kind: NativeSymbolKind::Other, local: true, weak: false,
+                    name: name.clone(), kind: NativeSymbolKind::Other, local: !weak, weak,
                     size: 0, definition: NativeSymbolDefinition::Absolute(value),
                 });
             }
@@ -214,6 +217,7 @@ pub fn compile_relocatable(
                     if let Some(value) = instruction.get_imm().and_then(|immediate| immediate.get_value()) {
                         if instruction.rel_fun.is_none() && registers.is_register_name(&value)
                             && !symbol_indices.contains_key(&value)
+                            && !weak_symbols.contains(value.as_str())
                         {
                             let value = registers.get_register_value(Some(&value)).map_err(object_error)?;
                             instruction.set_imm_value(&value.to_string());
@@ -267,7 +271,7 @@ pub fn compile_relocatable(
                                     (object::elf::R_RISCV_JAL, name, addend),
                                 None => return Err(object_error(format!("unsupported symbolic instruction operand '{value}'"))),
                             };
-                            let symbol = ensure_symbol(&mut result, &mut symbol_indices, &relocation.1);
+                            let symbol = ensure_symbol(&mut result, &mut symbol_indices, &weak_symbols, &relocation.1);
                             result.relocations.push(NativeRelocation {
                                 section: output_index, offset, symbol, kind: relocation.0, addend: relocation.2,
                             });
@@ -301,7 +305,7 @@ pub fn compile_relocatable(
                             if numeric_value(value).is_some() { continue; }
                             let (name, addend) = symbolic_value(value)
                                 .ok_or_else(|| object_error(format!("unsupported data address '{value}'")))?;
-                            let symbol = ensure_symbol(&mut result, &mut symbol_indices, &name);
+                            let symbol = ensure_symbol(&mut result, &mut symbol_indices, &weak_symbols, &name);
                             result.relocations.push(NativeRelocation {
                                 section: output_index, offset: offset + (index * width) as u64,
                                 symbol, kind: if width == 8 { object::elf::R_RISCV_64 } else { object::elf::R_RISCV_32 },
@@ -357,7 +361,7 @@ pub fn compile_relocatable(
         if offset.checked_add(8).is_none_or(|end| end > result.sections[section].size) {
             return Err(object_error("address initializer exceeds its data section"));
         }
-        let symbol = ensure_symbol(&mut result, &mut symbol_indices, &address.target);
+        let symbol = ensure_symbol(&mut result, &mut symbol_indices, &weak_symbols, &address.target);
         result.relocations.retain(|relocation| relocation.section != section || relocation.offset != offset);
         result.relocations.push(NativeRelocation {
             section, offset, symbol, kind: object::elf::R_RISCV_64, addend: address.addend,
@@ -383,12 +387,17 @@ fn add_local_symbol(
     Ok(())
 }
 
-fn ensure_symbol(object: &mut NativeObject, symbols: &mut BTreeMap<String, usize>, name: &str) -> usize {
+fn ensure_symbol(
+    object: &mut NativeObject,
+    symbols: &mut BTreeMap<String, usize>,
+    weak_symbols: &HashSet<&str>,
+    name: &str,
+) -> usize {
     if let Some(index) = symbols.get(name) { return *index; }
     let index = object.symbols.len();
     symbols.insert(name.to_string(), index);
     object.symbols.push(NativeSymbol {
-        name: name.to_string(), kind: NativeSymbolKind::Other, local: false, weak: false,
+        name: name.to_string(), kind: NativeSymbolKind::Other, local: false, weak: weak_symbols.contains(name),
         size: 0, definition: NativeSymbolDefinition::Undefined,
     });
     index

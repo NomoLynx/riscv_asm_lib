@@ -1,5 +1,5 @@
 /// Risc V assemble language
-asm_prog = { SOI ~ (global_option | statement_separator)* ~ section* ~ EOI }
+asm_prog = { SOI ~ (global_option | weak_directive | statement_separator)* ~ section* ~ EOI }
 
 section = { section_tag ~ (label | instruction | directive | statement_separator)* }
 statement_separator = _{ ";" }
@@ -13,6 +13,7 @@ directive = {
     align_directive |
     file_directive |
     globl_local_directive |
+    weak_directive |
     common_directive |
     ident_directive |
     size_directive |
@@ -44,6 +45,13 @@ file_directive_name = { ".file" }
 
 globl_local_directive = _{ #inc_name = globl_local_directive_name ~ identifier }
 globl_local_directive_name = { ".globl" | ".local" | ".extern" }
+
+weak_directive = ${
+    #inc_name = weak_directive_name ~ (" " | "\t")+ ~ weak_name ~ (weak_space ~ "," ~ weak_space ~ weak_name)*
+}
+weak_directive_name = { ".weak" }
+weak_name = _{ !ASCII_DIGIT ~ symbol }
+weak_space = _{ (" " | "\t")* }
 
 common_directive = _{ #inc_name = common_directive_name ~ identifier ~ "," ~ integer ~ "," ~ integer }
 common_directive_name = { "common" | "comm" }

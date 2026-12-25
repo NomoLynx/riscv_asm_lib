@@ -294,6 +294,7 @@ pub(crate) fn patch_relocation(bytes: &mut [u8], at: usize, relocation: &NativeR
 #[cfg(test)]
 mod tests {
     use super::*;
+    use object::{Object, ObjectSegment};
     use crate::r5asm::assembler::parse_asm;
     use crate::r5asm::code_gen_config::CodeGenConfiguration;
     use crate::r5asm::object_file::{compile_relocatable, read_object};
@@ -313,6 +314,62 @@ mod tests {
         assert_eq!(&output[..4], b"\x7fELF");
         assert!(link_objects(&[entry]).unwrap_err().contains("unresolved symbol 'answer'"));
         assert!(link_objects(&[helper.clone(), helper]).unwrap_err().contains("multiple definitions of 'answer'"));
+    }
+
+    #[test]
+    fn weak_undefined_symbols_keep_their_binding_and_link_without_a_provider() {
+        let source = ".text\n_start:\n la t0, missing\n ret\n.data\n .dword missing\n";
+        let optional = assemble(&format!(".weak missing, unused\n{source}"), &["_start"]);
+        let (index, symbol) = optional.symbols.iter().enumerate()
+            .find(|(_, symbol)| symbol.name == "missing").unwrap();
+        assert!(symbol.weak && !symbol.local);
+        assert_eq!(symbol.definition, NativeSymbolDefinition::Undefined);
+        assert!(!optional.symbols.iter().any(|symbol| symbol.name == "unused"));
+        for kind in [object::elf::R_RISCV_PCREL_HI20, object::elf::R_RISCV_64] {
+            assert!(optional.relocations.iter().any(|r| r.kind == kind && r.symbol == index));
+        }
+        assert!(unresolved_globals(std::slice::from_ref(&optional)).unwrap().is_empty());
+        assert!(link_objects(&[optional]).is_ok());
+        let required = assemble(source, &["_start"]);
+        assert!(link_objects(&[required]).unwrap_err().contains("unresolved symbol 'missing'"));
+
+        let mut config = CodeGenConfiguration::default();
+        let mut program = parse_asm(&format!(".weak missing\n{source}"), &mut config).unwrap();
+        let error = program.second_round(&mut config).unwrap_err();
+        assert!(format!("{error:?}").contains(".weak requires relocatable object output"));
+        assert!(parse_asm(".weak\n.text\n", &mut config).is_err());
+    }
+
+    #[test]
+    fn same_object_weak_calls_and_branches_remain_interposable() {
+        let entry = assemble(
+            ".text\n.weak hook\n.globl hook\n_start:\n call hook\n tail hook\n\
+             jal ra, hook\n beq a0, a1, hook\nhook:\n la t0, _start\n ret\n",
+            &["_start", "hook"],
+        );
+        let (index, symbol) = entry.symbols.iter().enumerate()
+            .find(|(_, symbol)| symbol.name == "hook").unwrap();
+        assert!(symbol.weak && !symbol.local);
+        assert_eq!(symbol.definition, NativeSymbolDefinition::Section(0, 24));
+        let relocations: Vec<_> = entry.relocations.iter().filter(|r| r.symbol == index)
+            .map(|r| r.kind).collect();
+        assert_eq!(relocations, [
+            object::elf::R_RISCV_PCREL_HI20, object::elf::R_RISCV_PCREL_HI20,
+            object::elf::R_RISCV_JAL, object::elf::R_RISCV_BRANCH,
+        ]);
+
+        let call_jalr = |objects: &[NativeObject]| {
+            let bytes = link_objects(objects).unwrap();
+            let elf = object::File::parse(bytes.as_slice()).unwrap();
+            let word = elf.segments().find_map(|segment|
+                segment.data_range(elf.entry() + 4, 4).unwrap()
+            ).unwrap();
+            u32::from_le_bytes(word.try_into().unwrap())
+        };
+        let strong = assemble(".text\nhook:\n li a0, 42\n ret\n", &["hook"]);
+        assert_eq!(call_jalr(std::slice::from_ref(&entry)), 0x0180_80e7); // hook at entry + 24
+        assert_eq!(call_jalr(&[entry.clone(), strong.clone()]), 0x0240_80e7); // hook at entry + 36
+        assert_eq!(call_jalr(&[strong, entry]), 0xff80_80e7); // hook at entry - 8
     }
 
     #[test]
