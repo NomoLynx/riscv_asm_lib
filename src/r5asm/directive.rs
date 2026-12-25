@@ -354,6 +354,11 @@ impl Directive {
                     .collect::<Vec<_>>(),
         };
 
+        if inc_name == DirectiveName::P2Align
+            && !parameters.first().is_some_and(|value| get_u32_from_str(value).is_ok_and(|power| power < u32::BITS))
+        {
+            return Err(AsmError::GeneralError((file!(), line!()).into(), ".p2align expects a power in [0, 31]".to_string()));
+        }
         let r = Self::new(&inc_name_str, parameters)
             .ok_or(AsmError::NoFound((file!(), line!()).into(), format!("cannot create directive from {pair} with inc_name {inc_name_str}")))?;
         Ok(r)
@@ -361,7 +366,7 @@ impl Directive {
 
     pub fn get_directive_size(&self) -> Result<usize, AsmError> {
         match self.inc_name {
-            DirectiveName::Align => if self.parameters.len() <2 { Ok(0) } 
+            DirectiveName::Align | DirectiveName::P2Align => if self.parameters.len() <2 { Ok(0) }
                 else { self.parameters[1].parse::<usize>()
                         .map_err(|_| AsmError::ConversionFailed((file!(), line!()).into(), format!("cannot convert {} to usize", self.parameters[1]))) },
             DirectiveName::File => Ok(0),
@@ -390,7 +395,6 @@ impl Directive {
             DirectiveName::DtpRelDWorld => Ok(self.parameters.len() * 8),
             DirectiveName::SLEB128 => Ok(self.parameters.len() * 16),
             DirectiveName::ULEB128 => Ok(self.parameters.len() * 16),
-            DirectiveName::P2Align => Ok(0),
             DirectiveName::BAlign => Ok(0),
             DirectiveName::Space |
             DirectiveName::Zero => {
@@ -480,7 +484,7 @@ impl Directive {
                 Some(MachineCode::new_bytes(data))
             }
             DirectiveName::End => None,
-            DirectiveName::Align => {
+            DirectiveName::Align | DirectiveName::P2Align => {
                 if self.parameters.len() < 2 {
                     return None;
                 }
@@ -588,7 +592,7 @@ impl Directive {
     /// get align value as u32 option
     pub fn get_align(&self) -> Option<u32> {
         match self.get_name() {
-            DirectiveName::Align => get_u32_from_str(& self.parameters[0]).ok(),
+            DirectiveName::Align | DirectiveName::P2Align => get_u32_from_str(& self.parameters[0]).ok(),
             _ => None,
         }
     }
@@ -606,7 +610,7 @@ impl Directive {
     /// set align value
     pub fn set_align(&mut self, v:u32) {
         match self.get_name() {
-            DirectiveName::Align => self.parameters = vec![v.to_string()],
+            DirectiveName::Align | DirectiveName::P2Align => self.parameters = vec![v.to_string()],
             _ => ()
         }
     }
@@ -624,8 +628,19 @@ impl Directive {
     /// record computed alignment padding byte count in parameters[1] while preserving alignment power in parameters[0]
     pub fn set_padding_data(&mut self, size:u32) {
         let align_power = self.parameters.first().cloned().unwrap_or_else(|| "0".to_string());
-        self.inc_name = DirectiveName::Align;
         self.parameters = vec![align_power, size.to_string()];
+    }
+
+    pub(crate) fn p2align_padding(&self, text: bool) -> Result<Vec<u8>, AsmError> {
+        let size = self.get_directive_size()?;
+        if !text {
+            return Ok(vec![0; size]);
+        }
+        if size % 4 != 0 {
+            return Err(AsmError::GeneralError((file!(), line!()).into(),
+                ".p2align text padding requires whole 4-byte NOPs".to_string()));
+        }
+        Ok([0x13, 0, 0, 0].repeat(size / 4))
     }
 
     /// replace parameter with new value

@@ -5,7 +5,9 @@ section = { section_tag ~ (label | instruction | directive | statement_separator
 statement_separator = _{ ";" }
 
 section_tag = { ".text" | ".data" | ".bss" | ".rodata"} 
-label = ${ symbol ~ ":" }
+label = ${ (numeric_label | symbol) ~ ":" }
+numeric_label = @{ ASCII_DIGIT+ }
+numeric_label_ref = @{ ASCII_DIGIT+ ~ ("b" | "f") ~ !(ASCII_ALPHANUMERIC | "_" | "." | "$") }
 
 directive = { 
     align_directive |
@@ -107,7 +109,7 @@ sleb128_directive_name = { ".sleb128" }
 uleb128_directive = _{ #inc_name = uleb128_directive_name ~ expression }
 uleb128_directive_name = { ".uleb128" }
 
-p2align_directive = _{ #inc_name = p2align_directive_name ~ integer ~ ("pad_value" ~ "=" ~ "0")? ~ integer }
+p2align_directive = _{ #inc_name = p2align_directive_name ~ integer }
 p2align_directive_name = { ".p2align" }
 
 balign_directive = _{ #inc_name = balign_directive_name ~ integer ~ ("pad_value" ~ "=" ~ "0")? }
@@ -152,21 +154,23 @@ basic_instructions = {
 }
 
 base_integer_instructions = { 
-    #inc_name = base_integer_instructions_load_incs ~ rd ~ "," ~ (imm | relocation_function) ~ "(" ~ rs1 ~ ")" |
-    #inc_name = base_integer_instructions_load_incs ~ rd ~ "," ~ rs1 ~ "," ~ (imm | relocation_function) |                  //loads
-    #inc_name = base_integer_instructions_store_incs ~ rs1 ~ "," ~ (imm | relocation_function) ~ "(" ~ rs2 ~ ")" |
-    #inc_name = base_integer_instructions_store_incs ~ rs1 ~ "," ~ rs2 ~ "," ~ imm |                                       //stores
+    #inc_name = base_integer_instructions_load_incs ~ rd ~ "," ~ (integer_operand | relocation_function) ~ "(" ~ rs1 ~ ")" |
+    #inc_name = base_integer_instructions_load_incs ~ rd ~ "," ~ rs1 ~ "," ~ (integer_operand | relocation_function) |     //loads
+    #inc_name = base_integer_instructions_store_incs ~ rs1 ~ "," ~ (integer_operand | relocation_function) ~ "(" ~ rs2 ~ ")" |
+    #inc_name = base_integer_instructions_store_incs ~ rs1 ~ "," ~ rs2 ~ "," ~ integer_operand |                          //stores
     #inc_name = base_integer_instructions_shift_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 |                  //shifts
-    #inc_name = base_integer_instructions_shift_imm_incs ~ rd ~ "," ~ rs1 ~ "," ~  shamt |          //shift with imm
-    #inc_name = base_integer_instructions_addi ~ rd ~ "," ~ rs1 ~ "," ~ (imm | relocation_function) | 
+    #inc_name = base_integer_instructions_shift_imm_incs ~ rd ~ "," ~ rs1 ~ "," ~ (plain_integer_operand | constant_immediate | var_name) |
+    #inc_name = base_integer_instructions_addi ~ rd ~ "," ~ rs1 ~ "," ~ (integer_operand | relocation_function) |
     #inc_name = (base_integer_instructions_addi | base_integer_instructions_add_sub ) ~ rd ~ "," ~ rs1 ~ "," ~ rs2 | 
     #inc_name = base_integer_instructions_arithemtic ~ rd ~ "," ~ (imm | relocation_function ) |                                     //arithemtic
-    #inc_name = base_integer_instructions_logic_imm_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm |
+    #inc_name = base_integer_instructions_logic_imm_incs ~ rd ~ "," ~ rs1 ~ "," ~ integer_operand |
     #inc_name = base_integer_instructions_logic_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 |                //logical
+    #inc_name = base_integer_immediate_alias ~ rd ~ "," ~ rs1 ~ "," ~ (plain_integer_operand | constant_immediate) |
     #inc_name = base_integer_instructions_compare_imm_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm |
     #inc_name = base_integer_instructions_compare_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs3 |                       //compare
     #inc_name = base_integer_instructions_branch_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm |   //branches
-    #inc_name = base_integer_instructions_jalr ~  rd ~ "," ~ ((rs1 ~ "," ~ imm) | (imm ~ "(" ~ rs1 ~ ")") | rs1 )  | 
+    #inc_name = base_integer_instructions_jalr ~ rd ~ "," ~ ((rs1 ~ "," ~ (imm | indirect_low_operand)) | ((imm | indirect_low_operand) ~ "(" ~ rs1 ~ ")") | rs1) |
+    #inc_name = indirect_jump_alias ~ rs1 ~ "," ~ indirect_low_operand |
     #inc_name = base_integer_instructions_jal ~ rd ~ ("," ~ rs1)? ~ "," ~ imm |               //jump
     #inc_name = base_integer_instructions_fence_inc ~ fence_iorw ~ "," ~ fence_iorw |
     #inc_name = base_integer_instructions_syc_incs |                             //synch
@@ -182,10 +186,12 @@ base_integer_instructions_add_sub = { ^"add" | ^"sub" }
 base_integer_instructions_arithemtic = { (^"lui" | ^"auipc") }
 base_integer_instructions_logic_imm_incs = { (^"xori" | ^"ori" | ^"andi") }
 base_integer_instructions_logic_incs = { (^"xor" | ^"or" | ^"and") }
+base_integer_immediate_alias = @{ (^"add" | ^"and" | ^"sll" | ^"srl") ~ !(ASCII_ALPHANUMERIC | "_" | "." | "$") }
 base_integer_instructions_compare_imm_incs = { (^"sltiu" | ^"slti") }
 base_integer_instructions_compare_incs = { (^"sltu" | ^"slt") }
 base_integer_instructions_branch_incs = { (^"beq" | ^"bne" | ^"bltu" | ^"blt" | ^"bgeu" | ^"bge" ) }
 base_integer_instructions_jalr = { ^"jalr" }
+indirect_jump_alias = { ^"jalr" | ^"jr" }
 base_integer_instructions_jal = { ^"jal" }
 base_integer_instructions_fence_inc = @{ ^"fence" ~ !("." | ASCII_ALPHANUMERIC | "_") }
 base_integer_instructions_syc_incs = @{ (^"fence.tso" | ^"fence.i" | ^"fence") ~ !("." | ASCII_ALPHANUMERIC | "_") }
@@ -398,10 +404,10 @@ rvc_instructions_nop = @{ ^"c.nop" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
 rvc_instructions_break = { ^"c.ebreak" | ^"c.break" | ^"c.nop" }
 
 rv_64_128 = {
-    #inc_name = rv_64_128_load_incs ~ rd ~ "," ~ rs1 ~ "," ~ (imm | relocation_function) |              //loads
-    #inc_name = rv_64_128_load_incs ~ rd ~ "," ~ (imm | relocation_function) ~ "(" ~ rs1 ~ ")" |              //loads
-    #inc_name = rv_64_128_store_incs ~ rd ~ "," ~ rs1 ~ "," ~ (imm | relocation_function) |                        //stores
-    #inc_name = rv_64_128_store_incs ~ rd ~ "," ~ (imm | relocation_function) ~ "(" ~ rs1 ~ ")" |
+    #inc_name = rv_64_128_load_incs ~ rd ~ "," ~ rs1 ~ "," ~ (integer_operand | relocation_function) |  //loads
+    #inc_name = rv_64_128_load_incs ~ rd ~ "," ~ (integer_operand | relocation_function) ~ "(" ~ rs1 ~ ")" |
+    #inc_name = rv_64_128_store_incs ~ rd ~ "," ~ rs1 ~ "," ~ (integer_operand | relocation_function) | //stores
+    #inc_name = rv_64_128_store_incs ~ rd ~ "," ~ (integer_operand | relocation_function) ~ "(" ~ rs1 ~ ")" |
     #inc_name = rv_64_128_shift_imm_incs ~ rd ~ "," ~ rs1 ~ "," ~  shamt |   
     #inc_name = rv_64_128_shift_incs ~ rd ~ "," ~ rs1 ~ "," ~  rs2 |         //shifts
     #inc_name = rv_64_128_arithematic_imm_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm | 
@@ -539,8 +545,8 @@ rv32a_incs = @{ (^"sc.w" | ^"amoswap.w" | ^"amoadd.w" | ^"amoxor.w" | ^"amoand.w
 rvf_instructions = {
     #inc_name = rvf_move_incs ~ rd ~ "," ~ rs1 ~ ("," ~ option)? |                    //move
     #inc_name = rvf_convert_incs ~ rd ~ "," ~ rs1 ~ ("," ~ option)? |               //convert
-    #inc_name = rvf_load_store_incs ~ rd ~ "," ~ imm ~ "(" ~ rs1 ~ ")" ~ ("," ~ option)? |
-    #inc_name = rvf_load_store_incs ~ rd ~ "," ~ rs1 ~ "," ~ imm ~ ("," ~ option)? |                          //load and store
+    #inc_name = rvf_load_store_incs ~ rd ~ "," ~ integer_operand ~ "(" ~ rs1 ~ ")" ~ ("," ~ option)? |
+    #inc_name = rvf_load_store_incs ~ rd ~ "," ~ rs1 ~ "," ~ integer_operand ~ ("," ~ option)? |     //load and store
     #inc_name = rvf_load_arithemtic_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ ("," ~ option)? | 
     #inc_name = rvf_load_arithemtic_2reg_incs ~ rd ~ "," ~ rs1 ~ ("," ~ option)? |                                  //arithemtic
     #inc_name = rvf_mul_add_incs ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ "," ~ rs3 ~ ("," ~ option)? |                     //mul-add
@@ -831,17 +837,34 @@ relocation_function_arg = { symbol | number }
 relocation_function = {
     relocation_function_name ~ "(" ~ relocation_function_arg ~ ")"
 }
+indirect_low_operand = { pcrel_lo_name ~ "(" ~ symbol ~ ")" }
+pcrel_lo_name = { "%pcrel_lo" }
 
 rd = _{ registers }
 rs1 = _{ registers }
 rs2 = _{ registers }
 rs3 = _{ registers }
-imm = _{ integer | imm_macro | var_name | single_character  }
+imm = _{ imm_macro | var_name | integer | single_character }
+integer_operand = _{ imm_macro | var_name | plain_integer_operand | constant_immediate | single_character }
+plain_integer_operand = _{ integer ~ !(constant_high_op | constant_bit_op | constant_sum_op) }
+
+// GNU integer precedence: product/shifts, bitwise, then addition/subtraction.
+// Restrict the expression to one source line; ordinary operands keep their existing rules.
+constant_immediate = ${ constant_sum }
+constant_sum = { constant_bits ~ (hspace ~ constant_sum_op ~ hspace ~ constant_bits)* }
+constant_bits = { constant_product ~ (hspace ~ constant_bit_op ~ hspace ~ constant_product)* }
+constant_product = { constant_atom ~ (hspace ~ constant_high_op ~ hspace ~ constant_atom)* }
+constant_atom = { (constant_prefix ~ hspace)* ~ (integer | "(" ~ hspace ~ constant_sum ~ hspace ~ ")") }
+constant_prefix = { "-" | "+" | "~" }
+constant_high_op = { "*" | "/" | "%" | "<<" | ">>" }
+constant_bit_op = { "&" | "|" | "^" }
+constant_sum_op = { "+" | "-" }
+hspace = _{ (" " | "\t")* }
 shamt = _{ integer | var_name }
 option = { ^"rne" | ^"rtz" | ^"rdn" | ^"rup" | ^"rmm" | ^"dyn" | ^"aqrel" | ^"aqrl" | ^"aq" | ^"rel" | ^"rl" | ^"v0.t" }
 
 // define identifer to support dot, like A.b.c and a
-var_name = @{ identifier ~ ("." ~ identifier)* ~ ("@" ~ ("." ~ identifier)*)? }
+var_name = @{ numeric_label_ref | "."? ~ identifier ~ ("." ~ identifier)* ~ ("@" ~ ("." ~ identifier)*)? }
 
 //immediate value like imm macro
 imm_macro = { ptr_size }
@@ -850,7 +873,7 @@ ptr_size = { "PTRSIZE" ~ ("(" ~ registers ~ ")")? }
 rs = _{ registers }
 offset = _{ imm }
 
-symbol = @{ "."? ~ var_name }
+symbol = @{ var_name }
 
 // register and register alias
 registers = @{ (regiser_with_id | register_ABI) ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
@@ -953,7 +976,7 @@ hex_code = { ASCII_HEX_DIGIT+ }
 
 // ⁂ An identifier must start with an ascii_alpha character or an underscore
 id = { identifier | sq_string }
-identifier = @{ space_identifier | ascii_alpha ~ ("_" | "`" | ASCII_ALPHANUMERIC )* }
+identifier = @{ space_identifier | ascii_alpha ~ ("_" | "`" | "$" | ASCII_ALPHANUMERIC )* }
 ascii_alpha = { ASCII_ALPHA | "_" | "`" }
 space_identifier = ${ "`" ~ space_identifier_content ~  "`" }
 space_identifier_content = { (!"`" ~ ANY)+ }

@@ -15,6 +15,7 @@ use super::compact_inc::get_machine_code_from_compact_inc_with_zclsd;
 use super::directive::{Directive, DirectiveName};
 use super::dynamic_structure::ELFDynamicStructure;
 use super::external_label::ExternalLabel;
+use super::imm::Imm;
 use super::imm_macro::ImmMacro;
 use super::instruction::Instruction;
 use super::label_offset::{LabelOffsetTable, LabelOffsetTableEntry, LabelTable};
@@ -142,10 +143,80 @@ impl AsmProgram {
             }
         }
 
+        Self::bind_numeric_labels(&mut sections)?;
         Ok(Self {
             sections,
             options,
         })
+    }
+
+    fn numeric_label_number(label: &str) -> Option<&str> {
+        if label.is_empty() || !label.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let number = label.trim_start_matches('0');
+        Some(if number.is_empty() { "0" } else { number })
+    }
+
+    fn bind_numeric_labels(sections: &mut [Section]) -> Result<(), AsmError> {
+        const PREFIX: &str = ".Lr5asm_num_";
+        let mut used = HashSet::new();
+        for item in sections.iter().flat_map(|section| section.get_all_items()) {
+            let names = [
+                item.get_label().map(String::as_str),
+                item.get_directive().and_then(|d| d.get_equ()).map(|(name, _)| name.as_str()),
+                item.get_inc().and_then(|inc| match inc.get_imm()? {
+                    Imm::Value(value) => Some(value.as_str()),
+                    Imm::ImmMacro(_) => None,
+                }),
+            ];
+            used.extend(names.into_iter().flatten().filter(|name| name.starts_with(PREFIX)).map(str::to_owned));
+        }
+
+        // Resolve by source order, rather than address: consecutive labels and
+        // the instruction immediately after a label can have the same address.
+        let mut definitions: HashMap<String, Vec<((usize, usize), String)>> = HashMap::new();
+        for (section_index, section) in sections.iter_mut().enumerate() {
+            for (item_index, item) in section.get_all_items_mut().iter_mut().enumerate() {
+                if let Some(number) = item.get_label().and_then(|name| Self::numeric_label_number(name)) {
+                    let mut symbol = format!("{PREFIX}{section_index}_{item_index}");
+                    while !used.insert(symbol.clone()) {
+                        symbol.push('_');
+                    }
+                    definitions.entry(number.to_owned()).or_default()
+                        .push(((section_index, item_index), symbol.clone()));
+                    item.set_label(&symbol);
+                }
+            }
+        }
+        for (section_index, section) in sections.iter_mut().enumerate() {
+            for (item_index, item) in section.get_all_items_mut().iter_mut().enumerate() {
+                let Some(Imm::Value(reference)) = item.get_inc().and_then(Instruction::get_imm) else { continue };
+                let (number, forward) = if let Some(number) = reference.strip_suffix('f') {
+                    (number, true)
+                } else if let Some(number) = reference.strip_suffix('b') {
+                    (number, false)
+                } else {
+                    continue;
+                };
+                let Some(number) = Self::numeric_label_number(number) else { continue };
+                let target = definitions.get(number).and_then(|labels| {
+                    let next = labels.partition_point(|(position, _)| *position < (section_index, item_index));
+                    let index = if forward { next } else { next.checked_sub(1)? };
+                    labels.get(index).map(|(_, name)| name.as_str())
+                });
+                let Some(target) = target else {
+                    let message = format!("no {} definition for numeric label '{reference}'",
+                        if forward { "following" } else { "preceding" });
+                    diagnostics::note_failure("ASM_LOCAL_LABEL", &message, item.get_source().cloned(), None);
+                    return Err(AsmError::NoFound((file!(), line!()).into(), message));
+                };
+                if let Some(instruction) = item.get_inc_mut() {
+                    instruction.set_imm_value(target);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn calculate_options(&self) -> CodeOption {
@@ -1937,6 +2008,8 @@ impl AsmProgram {
                             code_bin.push(directive.get_checked_word_data(&context)?);
                         } else if directive.get_name() == &DirectiveName::Align {
                             code_bin.push(MachineCode::new_bytes(vec![0; directive.get_directive_size()?]));
+                        } else if directive.get_name() == &DirectiveName::P2Align {
+                            code_bin.push(MachineCode::new_bytes(directive.p2align_padding(true)?));
                         }
                     }
                     _ => {}
