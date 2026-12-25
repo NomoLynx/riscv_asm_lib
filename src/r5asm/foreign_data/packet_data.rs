@@ -1,12 +1,8 @@
 use parser_lib::mermaid_packet::*;
 use parser_lib::mermaid_error::MermaidError;
 
-pub (crate) fn get_offsets_from_packet(file_path:&str) -> Result<Vec<(usize, String)>, MermaidError> {
-    let packet_file = parse(file_path)?;
-    
-    let name = packet_file.get_name().trim_start_matches("\"")
-                                .trim_end_matches("\"")
-                                .to_string();
+pub (crate) fn get_offsets_from_packet_section(packet_file: &PacketSection) -> String {
+    let name = core_utils::string::remove_prefix_suffix_double_quote(packet_file.get_name());
     let package_name = if let Some(name2) = packet_file.get_name2() {
         format!("{name}.{name2}") }
         else { name };
@@ -19,17 +15,10 @@ pub (crate) fn get_offsets_from_packet(file_path:&str) -> Result<Vec<(usize, Str
         offset += value;
     }
 
-    Ok(r)
-}
-
-/// generate equal statements from 'get_offsets_from_packet' result, for example:
-/// 0:   .equ packet_name_field1, 0
-pub (crate) fn generate_equ_statements_from_packet(file_path:&str) -> Result<Vec<String>, MermaidError> {
-    let offsets = get_offsets_from_packet(file_path)?;
-    let mut r = Vec::default();
-    for (offset, name) in offsets {
-        r.push(format!(".equ {name}, {offset}"));
+    let mut result = String::new();
+    for (offset, name) in r {
+        result.push_str(&format!(".equ {name}, {offset}\n"));
     }
 
-    Ok(r)
+    result
 }

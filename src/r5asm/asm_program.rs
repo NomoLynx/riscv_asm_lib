@@ -33,6 +33,7 @@ use super::traits::{SectionSizeTrait, ToMarkdown};
 use super::vector_incs::vector_emitter::emit_vector_instruction;
 use super::{OPTIMIZE_CODE_GEN, asm_error::*, reverse_string};
 use core_utils::debug::*;
+use core_utils::filesystem::write_binary_to_file;
 
 #[derive(Debug, Clone)]
 pub struct AsmProgram {
@@ -1281,7 +1282,8 @@ impl AsmProgram {
         let data = self.generate_binary(config)?;
         let bytes = data.len();
         diagnostics::phase("emit", || {
-            std::fs::write(file_path, data).map_err(|error| diagnostics::io_error("write ELF", file_path, error))
+            write_binary_to_file(file_path, &data)
+                .map_err(|error| diagnostics::io_error("write ELF", file_path, error))
         })?;
         core_utils::diagnostics::event(core_utils::diagnostics::EventKind::Artifact, "ELF output written", || {
             core_utils::diagnostics::details_object([("path", file_path.into()), ("bytes", bytes.into())])
