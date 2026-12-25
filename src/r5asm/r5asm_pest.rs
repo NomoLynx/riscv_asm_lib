@@ -48,7 +48,56 @@ pub fn from_pair_vec_null_fn_template<T2>(pair:&Pair<Rule>, rule:Rule, config:&m
 
 pub fn pair_to_i64(pair:&Pair<Rule>) -> Result<i64, AsmError> {
     let err = AsmError::ConversionFailed((file!(), line!()).into(), format!("cannot convert '{}' to i64", pair.as_str()));
-    get_i64_from_str(pair.as_str()).map_err(|_| err)
+    if pair.as_rule() == Rule::constant_immediate {
+        evaluate_constant(pair).ok_or_else(|| AsmError::ConversionFailed(
+            (file!(), line!()).into(),
+            format!("invalid or overflowing integer expression '{}'", pair.as_str()),
+        ))
+    } else {
+        get_i64_from_str(pair.as_str()).map_err(|_| err)
+    }
+}
+
+fn evaluate_constant(pair: &Pair<Rule>) -> Option<i64> {
+    let mut parts = pair.clone().into_inner();
+    match pair.as_rule() {
+        Rule::integer => get_i64_from_str(pair.as_str()).ok(),
+        Rule::constant_immediate => evaluate_constant(&parts.next()?),
+        Rule::constant_atom => {
+            let mut parts = parts.rev();
+            let mut value = evaluate_constant(&parts.next()?)?;
+            for prefix in parts {
+                value = match prefix.as_str() {
+                    "+" => value,
+                    "-" => value.checked_neg()?,
+                    "~" => !value,
+                    _ => return None,
+                };
+            }
+            Some(value)
+        }
+        Rule::constant_sum | Rule::constant_bits | Rule::constant_product => {
+            let mut lhs = evaluate_constant(&parts.next()?)?;
+            while let Some(op) = parts.next() {
+                let rhs = evaluate_constant(&parts.next()?)?;
+                lhs = match op.as_str() {
+                    "+" => lhs.checked_add(rhs)?,
+                    "-" => lhs.checked_sub(rhs)?,
+                    "*" => lhs.checked_mul(rhs)?,
+                    "/" => lhs.checked_div(rhs)?,
+                    "%" => lhs.checked_rem(rhs)?,
+                    "<<" => lhs.checked_shl(u32::try_from(rhs).ok()?)?,
+                    ">>" => ((lhs as u64).checked_shr(u32::try_from(rhs).ok()?)?) as i64,
+                    "&" => lhs & rhs,
+                    "|" => lhs | rhs,
+                    "^" => lhs ^ rhs,
+                    _ => return None,
+                };
+            }
+            Some(lhs)
+        }
+        _ => None,
+    }
 }
 
 pub fn pair_to_char(pair:&Pair<Rule>) -> Result<char, AsmError> {
@@ -156,6 +205,10 @@ impl SectionItem2 {
 
     pub fn get_label(&self) -> Option<&String> {
         self.item.get_label()
+    }
+
+    pub(crate) fn set_label(&mut self, value: &str) {
+        self.item.set_label(value);
     }
 
     pub fn get_label_or_tag(&self) -> Option<&String> {

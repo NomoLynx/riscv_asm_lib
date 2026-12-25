@@ -27,7 +27,11 @@ The current codebase includes the following updates and fixes:
 
 ## What this library can do
 
-- Parse and validate RISC-V assembly text using a Pest grammar.
+- Parse and validate RISC-V assembly text using a Pest grammar. Supports
+  scoped numeric label references such as `1b` and `1f` in instruction
+  operands (including `%pcrel_lo(1b)`), ordinary `.L` local symbols, and
+  GNU-precedence integer expressions in base load/store displacements
+  and selected immediate operands.
 - Emit ELF binaries for executables and shared libraries.
 - Link bare-metal HTIF executables for RV32 (`ELF32`) and RV64 (`ELF64`) with automatic 64-byte-aligned `tohost`/`fromhost` `.data` allocation and static `.symtab`/`.strtab` emission.
 - Expand pseudo-instructions into real instructions during a second-round pass.

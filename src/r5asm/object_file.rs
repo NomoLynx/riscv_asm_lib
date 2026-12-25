@@ -145,6 +145,7 @@ pub fn compile_relocatable(
     };
     let mut symbol_indices = BTreeMap::new();
     let mut section_indices = Vec::new();
+    let mut high_sites = HashSet::new();
     for section in program.get_sections() {
         let kind = section_kind(section.get_section_type());
         let Some((kind, name)) = kind else {
@@ -155,6 +156,9 @@ pub fn compile_relocatable(
         section_indices.push(Some(index));
         let mut alignment = 1u64;
         for item in section.get_all_items() {
+            if item.get_inc().is_some_and(|inc| matches!(inc.rel_fun.as_deref(), Some("%pcrel_hi" | "%pcrel_hi_la"))) {
+                high_sites.insert((index, item.get_offset() as u64));
+            }
             if let Some(power) = item.get_align() {
                 alignment = alignment.max(1u64.checked_shl(power)
                     .ok_or_else(|| object_error("section alignment exceeds 64 bits"))?);
@@ -226,10 +230,16 @@ pub fn compile_relocatable(
                                 Some("%pcrel_lo" | "%pcrel_lo_la") => {
                                     let source = instruction.get_r1().cloned()
                                         .ok_or_else(|| object_error("PC-relative low relocation has no base register"))?;
-                                    let anchor = high_pairs.get(&source)
-                                        .filter(|(_, position)| position.checked_add(4) == Some(offset))
-                                        .map(|(anchor, _)| anchor.clone())
-                                        .or_else(|| symbol_indices.get(&name).map(|_| name.clone()))
+                                    let explicit_anchor = symbol_indices.get(&name).is_some_and(|&index| {
+                                        matches!(result.symbols[index].definition,
+                                            NativeSymbolDefinition::Section(section, position)
+                                                if high_sites.contains(&(section, position)))
+                                    });
+                                    let anchor = explicit_anchor.then(|| name.clone())
+                                        .or_else(|| high_pairs.get(&source)
+                                            .filter(|(_, position)| position.checked_add(4) == Some(offset))
+                                            .map(|(anchor, _)| anchor.clone()))
+                                        .or_else(|| symbol_indices.contains_key(&name).then(|| name.clone()))
                                         .ok_or_else(|| object_error(format!("unpaired PC-relative low relocation for '{name}'")))?;
                                     let kind = if instruction.inc_type == super::r5asm_pest::InstructionTypes::S {
                                         object::elf::R_RISCV_PCREL_LO12_S
@@ -574,6 +584,63 @@ mod tests {
         assert!(parsed.relocations.is_empty());
         let text = parsed.sections.iter().find(|section| section.kind == NativeSectionKind::Text).unwrap();
         assert_eq!(&text.data[..4], &0x00000513u32.to_le_bytes());
+    }
+
+    #[test]
+    fn gnu_local_labels_keep_branch_directions_and_explicit_low_anchors() {
+        let mut config = CodeGenConfiguration::default();
+        let program = parse_asm(
+            ".text\nentry:\n1:\n bne a0, a1, 1b\n bne a0, a1, 1f\n\
+             1:\n auipc t0, %pcrel_hi(.Lvalue)\n auipc t0, %pcrel_hi(.Lother)\n\
+             addi t1, t0, %pcrel_lo(1b)\n bleu a0, a1, .Ldone\n\
+             .Ldone:\n ret\n.rodata\n.Lvalue:\n .word 1\n.Lother:\n .word 2\n",
+            &mut config,
+        ).unwrap();
+        let bytes = compile_relocatable(
+            &program, &HashSet::from(["entry".into()]), &[], &mut config,
+        ).unwrap();
+        let object = read_object(&bytes).unwrap();
+        let text = &object.sections[0].data;
+        let word = |offset: usize| u32::from_le_bytes(text[offset..offset + 4].try_into().unwrap());
+        assert_eq!(word(0), 0x00b5_1063); // bne a0, a1, 0
+        assert_eq!(word(4), 0x00b5_1263); // bne a0, a1, 4
+        assert_eq!(word(20), 0x00a5_f263); // bgeu a1, a0, 4
+        let low = object.relocations.iter()
+            .find(|r| r.kind == object::elf::R_RISCV_PCREL_LO12_I && r.offset == 16).unwrap();
+        let anchor = &object.symbols[low.symbol];
+        assert!(anchor.local);
+        assert_eq!(anchor.definition, NativeSymbolDefinition::Section(0, 8));
+
+        for (source, direction) in [
+            (".text\n1:\n j 1f\n", "following"),
+            (".text\n j 1b\n1:\n ret\n", "preceding"),
+        ] {
+            let error = parse_asm(source, &mut config).unwrap_err().to_string();
+            assert!(error.contains(&format!("no {direction} definition for numeric label")), "{error}");
+        }
+    }
+
+    #[test]
+    fn gnu_constant_immediates_encode_like_folded_operands() {
+        let assemble = |source: &str| {
+            let mut config = CodeGenConfiguration::default();
+            let program = parse_asm(source, &mut config).map_err(object_error)?;
+            compile_relocatable(&program, &HashSet::new(), &[], &mut config)
+        };
+        let folded = assemble(
+            ".text\n sd ra, 0(a0)\n fsd fs1, 120(a0)\n fld fs1, 120(a0)\n\
+             andi t0, a2, -8\n slli a2, a0, 3\n",
+        ).unwrap();
+        let computed = assemble(
+            ".text\n sd ra, 0*8(a0)\n fsd fs1, 14*8 + 1*8(a0)\n fld fs1, 14*8 + 1*8(a0)\n\
+             andi t0, a2, ~(8 - 1)\n slli a2, a0, 1 + 8 >> 2\n",
+        ).unwrap();
+        assert_eq!(folded, computed);
+        assert!(assemble(".text\n sd ra, 256*8(a0)\n").unwrap_err().contains("out of 12-bit signed range"));
+        for invalid in ["8/(3-3)", "2*9223372036854775807", "1<<64"] {
+            let error = assemble(&format!(".text\n sd ra, {invalid}(a0)\n")).unwrap_err();
+            assert!(error.contains("invalid or overflowing integer expression"), "{error}");
+        }
     }
 
     #[test]

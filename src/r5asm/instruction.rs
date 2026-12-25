@@ -363,6 +363,7 @@ impl Instruction {
                 let imm_value = 0x310 | (rnum & 0xf);
                 format!("{imm_value}")
             }
+            _ if p2.as_rule() == Rule::constant_immediate => pair_to_i64(p2)?.to_string(),
             _ => p2.as_str().to_string()
         };
 
@@ -1248,6 +1249,8 @@ impl Instruction {
                         let r = Self::new_r0_r1_imm_option(inc_name, inc_type, extention_type, p, p1, p2, option);
                         Ok([r].to_vec())
                     },
+                    [_, (Rule::registers, p), (Rule::registers, p1), (Rule::constant_immediate, p2)] |
+                    [_, (Rule::registers, p), (Rule::constant_immediate, p2), (Rule::registers, p1)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::integer, p2)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::var_name, p2)] |
                     [_, (Rule::registers, p), (Rule::integer, p2), (Rule::registers, p1)] |
@@ -1360,6 +1363,8 @@ impl Instruction {
             Rule::rv_64_128 => {
                 let rules = extension_inc.into_inner().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
                 match rules.as_slice() {
+                    [_, (Rule::registers, p), (Rule::registers, p1), (Rule::constant_immediate, p2)] |
+                    [_, (Rule::registers, p), (Rule::constant_immediate, p2), (Rule::registers, p1)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::var_name, p2)] |
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::integer, p2)] => {
                         let imm = Self::process_shamt_value(&inc_name, p2, *config.get_build_target())?;
@@ -1553,6 +1558,12 @@ impl Instruction {
             Rule::rvf_instructions => {
                 let rules = extension_inc.into_inner().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
                 match rules.as_slice() {
+                    [_, (Rule::registers, p), (Rule::registers, p1), (Rule::constant_immediate, p2)] |
+                    [_, (Rule::registers, p), (Rule::constant_immediate, p2), (Rule::registers, p1)] => {
+                        let mut instruction = Self::new_r0_r1_imm(inc_name, inc_type, extention_type, p, p1, p2);
+                        instruction.set_imm_value(&pair_to_i64(p2)?.to_string());
+                        Ok(vec![instruction])
+                    }
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2)] => 
                         Ok([Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2)].to_vec()),
                     [_, (Rule::registers, p), (Rule::registers, p1)] => 
