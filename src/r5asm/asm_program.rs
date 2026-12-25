@@ -37,7 +37,8 @@ use core_utils::debug::*;
 #[derive(Debug, Clone)]
 pub struct AsmProgram {
     sections : Vec<Section>,
-    options: Vec<CodeOption>, 
+    options: Vec<CodeOption>,
+    leading_weak: Vec<Directive>,
 }
 
 struct TextWordContext<'a> {
@@ -74,6 +75,7 @@ impl AsmProgram {
         
         let mut sections = Vec::default();
         let mut options = Vec::default();
+        let mut leading_weak = Vec::new();
 
         for (r, p) in pairs {
             match r {
@@ -132,6 +134,7 @@ impl AsmProgram {
                         )),
                     }
                 },
+                Rule::weak_directive => leading_weak.push(Directive::from_pair(&p, config)?),
                 Rule::section => {
                     if let Some(section) = Section::from_pair(&p, config)? {
                         sections.push(section);
@@ -144,6 +147,7 @@ impl AsmProgram {
         Ok(Self {
             sections,
             options,
+            leading_weak,
         })
     }
 
@@ -511,10 +515,26 @@ impl AsmProgram {
     }
 
     pub (crate) fn second_round_with_compact(&mut self, config:&mut CodeGenConfiguration, optimize_compact:bool) -> Result<(), AsmError> {
-        diagnostics::phase("expand_relax", || self.second_round_inner(config, optimize_compact))
+        diagnostics::phase("expand_relax", || {
+            if !self.weak_symbols().is_empty() {
+                return Err(AsmError::GeneralError(
+                    (file!(), line!()).into(),
+                    ".weak requires relocatable object output".to_string(),
+                ));
+            }
+            self.second_round_inner(config, optimize_compact, &HashSet::new())
+        })
     }
 
-    fn second_round_inner(&mut self, config:&mut CodeGenConfiguration, optimize_compact:bool) -> Result<(), AsmError> {
+    pub(crate) fn second_round_for_object(
+        &mut self, config: &mut CodeGenConfiguration, weak_symbols: &HashSet<&str>,
+    ) -> Result<(), AsmError> {
+        diagnostics::phase("expand_relax", || self.second_round_inner(config, false, weak_symbols))
+    }
+
+    fn second_round_inner(
+        &mut self, config: &mut CodeGenConfiguration, optimize_compact: bool, weak_symbols: &HashSet<&str>,
+    ) -> Result<(), AsmError> {
         if config.get_linker_config().get_enable_htif() {
             self.validate_htif_compatibility(config)?;
             self.ensure_htif_data_symbols()?;
@@ -562,7 +582,7 @@ impl AsmProgram {
                 let mut new_item_list = Vec::with_capacity(old_items.len());
                 for item in old_items {
                     if item.is_pseodu_inc() {
-                        let new_items = Self::get_inc_from_pseudoinc_call(&item, &initial_text_labels)?;
+                        let new_items = Self::get_inc_from_pseudoinc_call(&item, &initial_text_labels, weak_symbols)?;
                         new_item_list.extend(new_items);
                     } else {
                         new_item_list.push(item);
@@ -640,6 +660,11 @@ impl AsmProgram {
                         .get_inc()
                         .and_then(|inc| inc.get_imm())
                         .and_then(|imm| imm.get_value());
+                    // A same-object weak target can still be replaced by the linker.
+                    if label_name.as_deref().is_some_and(|name| weak_symbols.contains(name)) {
+                        new_item_list.push(item);
+                        continue;
+                    }
                     let va_disp = if let (Some((ref va_offs, ref va_lbls)), Some(ref lbl)) =
                         (&initial_va_sim, &label_name)
                     {
@@ -1069,12 +1094,17 @@ impl AsmProgram {
         }
     }
 
-    fn get_inc_from_pseudoinc_call(item:&SectionItem2, label_offset:&LabelOffsetTable) -> Result<Vec<SectionItem2>, AsmError> {
-        diagnostics::at_source(item.get_source().cloned(), || Self::get_inc_from_pseudoinc_call_inner(item, label_offset))
-            .map(|items| diagnostics::replacements(item, items, "call_tail_lowering"))
+    fn get_inc_from_pseudoinc_call(
+        item: &SectionItem2, label_offset: &LabelOffsetTable, weak_symbols: &HashSet<&str>,
+    ) -> Result<Vec<SectionItem2>, AsmError> {
+        diagnostics::at_source(item.get_source().cloned(), || {
+            Self::get_inc_from_pseudoinc_call_inner(item, label_offset, weak_symbols)
+        }).map(|items| diagnostics::replacements(item, items, "call_tail_lowering"))
     }
 
-    fn get_inc_from_pseudoinc_call_inner(item:&SectionItem2, label_offset:&LabelOffsetTable) -> Result<Vec<SectionItem2>, AsmError> {
+    fn get_inc_from_pseudoinc_call_inner(
+        item: &SectionItem2, label_offset: &LabelOffsetTable, weak_symbols: &HashSet<&str>,
+    ) -> Result<Vec<SectionItem2>, AsmError> {
         if !item.is_pseodu_inc() {
             return Err(AsmError::WrongType((file!(), line!()).into(), format!("Can only convert a non-pesuedo code. The current code is {item:?}")))
         }
@@ -1084,7 +1114,8 @@ impl AsmProgram {
         match inc.name.to_lowercase().as_str() {
             "call" => {
                 if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    if label_offset
+                    let weak = weak_symbols.contains(label.as_str());
+                    if !weak && label_offset
                         .get_single_label_offset_checked(&label, Some(current_offset))?
                         .is_some()
                     {
@@ -1106,7 +1137,7 @@ impl AsmProgram {
                         r2.r0_name = Some("ra".to_string());
                         r2.r1_name = Some("ra".to_string());
                         r2.set_imm(Some(label.into()));
-                        r2.rel_fun = Some("%pcrel_lo".to_string());
+                        r2.rel_fun = Some(if weak { "%pcrel_lo_la" } else { "%pcrel_lo" }.to_string());
                         Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r)), SectionItem2::new(0, SectionItem::Instruction(r2))])
                     }
                 } else {
@@ -1115,7 +1146,8 @@ impl AsmProgram {
             }
             "tail" => {
                 if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    if label_offset
+                    let weak = weak_symbols.contains(label.as_str());
+                    if !weak && label_offset
                         .get_single_label_offset_checked(&label, Some(current_offset))?
                         .is_some()
                     {
@@ -1137,7 +1169,7 @@ impl AsmProgram {
                         lo.r0_name = Some("x0".to_string());
                         lo.r1_name = Some("x6".to_string());
                         lo.set_imm(Some(label.into()));
-                        lo.rel_fun = Some("%pcrel_lo".to_string());
+                        lo.rel_fun = Some(if weak { "%pcrel_lo_la" } else { "%pcrel_lo" }.to_string());
                         Ok(vec![
                             SectionItem2::new(0, SectionItem::Instruction(hi)),
                             SectionItem2::new(0, SectionItem::Instruction(lo)),
@@ -1748,7 +1780,7 @@ impl AsmProgram {
 
     /// get all directives defined in the program
     pub fn get_all_directives(&self) -> Vec<&Directive> {
-        let mut r = Vec::default();
+        let mut r: Vec<_> = self.leading_weak.iter().collect();
         for section in self.sections.iter() {
             for item in section.get_all_items() {
                 if let SectionItem::Directive(n) = item.get_item() {
@@ -1758,6 +1790,13 @@ impl AsmProgram {
         }
 
         r
+    }
+
+    pub(crate) fn weak_symbols(&self) -> HashSet<&str> {
+        self.get_all_directives().into_iter()
+            .filter(|directive| directive.get_name() == &DirectiveName::Weak)
+            .flat_map(|directive| directive.get_parameters().iter().map(String::as_str))
+            .collect()
     }
 
     /// get all global function symbol data defined in the program: name, offset, and size
@@ -2420,7 +2459,8 @@ impl AsmProgram {
     }
 
     pub fn merge(&mut self, asm:&mut Self) {
-        self.sections.append(&mut asm.sections)
+        self.sections.append(&mut asm.sections);
+        self.leading_weak.append(&mut asm.leading_weak);
     }
 
     /// Append an independently compiled source before layout and relaxation.
@@ -2435,6 +2475,7 @@ impl AsmProgram {
             }
         }
         self.options.append(&mut other.options);
+        self.leading_weak.append(&mut other.leading_weak);
     }
 
     /// Qualify source-local labels and aliases, preserving exported C identities.
@@ -2444,12 +2485,13 @@ impl AsmProgram {
         exported: &HashSet<String>,
     ) -> HashMap<String, String> {
         let mut renames = HashMap::new();
+        let weak_symbols = self.weak_symbols();
         for section in &self.sections {
             for item in section.get_all_items() {
                 let name = item.get_label().cloned().or_else(|| {
                     item.get_directive().and_then(|d| d.get_equ()).map(|(name, _)| name.clone())
                 });
-                if let Some(name) = name.filter(|name| !exported.contains(name)) {
+                if let Some(name) = name.filter(|name| !exported.contains(name) && !weak_symbols.contains(name.as_str())) {
                     renames.insert(name.clone(), format!("{namespace}_{name}"));
                 }
             }
@@ -2504,7 +2546,7 @@ impl AsmProgram {
                         || matches!(directive.get_name(),
                             DirectiveName::Type | DirectiveName::Size | DirectiveName::String
                             | DirectiveName::ASCIIZ | DirectiveName::File | DirectiveName::Ident
-                            | DirectiveName::Attribute | DirectiveName::Option)
+                            | DirectiveName::Attribute | DirectiveName::Option | DirectiveName::Weak)
                     {
                         continue;
                     }

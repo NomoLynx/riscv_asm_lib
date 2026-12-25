@@ -44,6 +44,12 @@ reachable and an `auipc`/`jalr` pair otherwise. The fixed-point layout also
 widens automatically compressed branches and jumps when their targets move
 out of range. PLT stubs always retain fixed-width instructions.
 
+RV64 relocatable objects accept `.weak symbol[, ...]`. The static object
+linker uses a strong definition when present and resolves an undefined weak
+reference to zero. References to a weak definition in the same object remain
+relocatable. Use the relocatable object path for `.weak`; direct ELF assembly
+does not support it.
+
 Floating-point conversions accept the legal rounding options `rne`, `rtz`,
 `rdn`, `rup`, `rmm` and `dyn`. Atomic/vector options such as `aq`, `aqrel`,
 `rel` and `v0.t` are not rounding modes and are rejected on conversions rather

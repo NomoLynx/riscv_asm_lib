@@ -15,6 +15,7 @@ pub enum DirectiveName {
     Align,
     File,
     Globl,
+    Weak,
     Local,
     Common,
     Ident,
@@ -57,6 +58,7 @@ impl DirectiveName {
             ".file" => DirectiveName::File,
             ".local" => DirectiveName::Local,
             ".globl" => DirectiveName::Globl,
+            ".weak" => DirectiveName::Weak,
             ".common" => DirectiveName::Common,
             ".comm" => DirectiveName::Common,
             ".ident" => DirectiveName::Ident,
@@ -110,6 +112,7 @@ impl GenerateCode for DirectiveName {
             DirectiveName::Align => ".align",
             DirectiveName::File => ".file",
             DirectiveName::Globl => ".globl",
+            DirectiveName::Weak => ".weak",
             DirectiveName::Local => ".local",
             DirectiveName::Common => ".common",
             DirectiveName::Ident => ".ident",
@@ -225,6 +228,10 @@ impl Directive {
 
     pub fn from_pair(pair:&Pair<Rule>, _config:&mut CodeGenConfiguration) -> Result<Self, AsmError> {
         let inner = pair.to_owned().into_inner();
+        let inner = match inner.clone().next() {
+            Some(form) if form.as_rule() == Rule::weak_directive => form.into_inner(),
+            _ => inner,
+        };
         let inc_name_str = inner
                                 .find_first_tagged("inc_name")
                                 .ok_or(AsmError::NoFound((file!(), line!()).into(), format!("cannot find #inc_name = in {pair}, consider add #inc_name")))?
@@ -365,7 +372,7 @@ impl Directive {
                 else { self.parameters[1].parse::<usize>()
                         .map_err(|_| AsmError::ConversionFailed((file!(), line!()).into(), format!("cannot convert {} to usize", self.parameters[1]))) },
             DirectiveName::File => Ok(0),
-            DirectiveName::Globl => Ok(0),
+            DirectiveName::Globl | DirectiveName::Weak => Ok(0),
             DirectiveName::Local => Ok(0),
             DirectiveName::Common => Ok(0),
             DirectiveName::Ident => Ok(0),

@@ -100,7 +100,7 @@ pub fn pair_to_char(pair:&Pair<Rule>) -> Result<char, AsmError> {
 }
 
 #[derive(Parser)]
-#[grammar = "../riscv_asm_lib/src/r5asm/r5asm.pest"]
+#[grammar = "src/r5asm/r5asm.pest"]
 pub struct R5AsmParser;
 
 pub type EquTable = HashMap<String, String>;
