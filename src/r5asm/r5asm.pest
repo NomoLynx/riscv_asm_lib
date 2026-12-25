@@ -1,7 +1,8 @@
 /// Risc V assemble language
-asm_prog = { SOI ~ (global_option | weak_directive)* ~ section* ~ EOI }
+asm_prog = { SOI ~ (global_option | weak_directive | statement_separator)* ~ section* ~ EOI }
 
-section = { section_tag ~ (label | instruction | directive)* }
+section = { section_tag ~ (label | instruction | directive | statement_separator)* }
+statement_separator = _{ ";" }
 
 section_tag = { ".text" | ".data" | ".bss" | ".rodata"} 
 label = ${ symbol ~ ":" }

@@ -27,7 +27,9 @@ The current codebase includes the following updates and fixes:
 
 ## What this library can do
 
-- Parse and validate RISC-V assembly text using a Pest grammar.
+- Parse and validate RISC-V assembly text using a Pest grammar. A semicolon
+  can separate statements on the same line; it remains literal in strings
+  and does not terminate a `#` comment.
 - Emit ELF binaries for executables and shared libraries.
 - Link bare-metal HTIF executables for RV32 (`ELF32`) and RV64 (`ELF64`) with automatic 64-byte-aligned `tohost`/`fromhost` `.data` allocation and static `.symtab`/`.strtab` emission.
 - Expand pseudo-instructions into real instructions during a second-round pass.
