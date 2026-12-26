@@ -647,6 +647,28 @@ use super::*;
     }
 
     #[test]
+    fn packet_companion_offsets_reach_native_object() {
+        use crate::r5asm::object_file::{compile_relocatable, read_object, NativeSectionKind};
+
+        let directory = ReportingDirectory::new("packet-offset");
+        let source = directory.0.join("load_value.s");
+        let companions = source.with_extension("data");
+        std::fs::write(&source, ".text\nload_value:\nlw a0, t0, TestPacket_value\nret\n").unwrap();
+        std::fs::create_dir(&companions).unwrap();
+        std::fs::write(
+            companions.join("packet.mermaid"),
+            "---\ntitle: \"TestPacket\"\n---\npacket\n0-31: \"tag\"\n32-63: \"value\"\n",
+        ).unwrap();
+
+        let mut config = CodeGenConfiguration::default();
+        let program = load_asm_source(source.to_str().unwrap(), &mut config).unwrap();
+        let bytes = compile_relocatable(&program, &Default::default(), &[], &mut config).unwrap();
+        let object = read_object(&bytes).unwrap();
+        let text = object.sections.iter().find(|section| section.kind == NativeSectionKind::Text).unwrap();
+        assert!(text.data.starts_with(&0x0042_a503_u32.to_le_bytes())); // lw a0, 4(t0)
+    }
+
+    #[test]
     fn loads_mermaid_packet_offsets_from_a_companion() {
         let directory = ReportingDirectory::new("packet-companion");
         let input = directory.0.join("packet.s");
