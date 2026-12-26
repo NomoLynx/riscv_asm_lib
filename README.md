@@ -335,6 +335,10 @@ This can be stored next to the `.s` file as a matching `.data.md` entry and merg
 
 This is useful for keeping tables, constants, and payload data close to the code that uses them.
 
+Mermaid `packet` diagrams in `<source>.data/` expose byte offsets as `PacketName_field`
+constants without allocating data. For example, `li t0, Header_length` loads the byte
+offset of the `length` field in a packet titled `Header`.
+
 ---
 
 ## Mermaid state-machine generation
