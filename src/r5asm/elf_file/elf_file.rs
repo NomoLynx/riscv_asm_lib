@@ -108,8 +108,12 @@ impl ElfFile {
 
     pub fn add_data_section(&mut self, data: DataSection, vaddr: u64) {
         let size = data.get_size() as u64;
+        self.add_data_section_with_memory_size(data, vaddr, size);
+    }
+
+    pub(crate) fn add_data_section_with_memory_size(&mut self, data: DataSection, vaddr: u64, memory_size: u64) {
         let alignment = self.alignment as u64;
-        let phdr = ProgramHeader::new_data_program_header(0, vaddr, size, size, alignment);
+        let phdr = ProgramHeader::new_data_program_header(0, vaddr, data.get_size() as u64, memory_size, alignment);
         self.add_segment_entry(phdr, data.into(), SegmentPlacement::Auto);
     }
 
