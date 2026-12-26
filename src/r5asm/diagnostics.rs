@@ -8,6 +8,7 @@ use core_utils::diagnostics::{details_object, JsonlSink, Value, SCHEMA_VERSION};
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -40,6 +41,18 @@ struct Input {
     pointer: usize,
     length: usize,
     segments: Vec<Segment>,
+    expansion: Option<Rc<ExpansionMap>>,
+}
+
+pub(crate) struct ExpansionChunk {
+    pub expanded: Range<usize>,
+    pub source: Range<usize>,
+    pub generated: bool,
+}
+
+struct ExpansionMap {
+    original_length: usize,
+    chunks: Vec<ExpansionChunk>,
 }
 
 #[derive(Clone, Default)]
@@ -220,6 +233,7 @@ pub(crate) fn with_source<T>(name: &str, text: &str, origin: Option<SourceSpan>,
         pointer: text.as_ptr() as usize,
         length: text.len(),
         segments: vec![Segment { start: 0, end: text.len(), source }],
+        expansion: None,
     });
     scope(frame, f)
 }
@@ -238,8 +252,23 @@ pub(crate) fn with_sources<T>(units: &[(String, &str)], text: &str, f: impl FnOn
     if start != text.len() {
         return Err(AsmError::GeneralError((file!(), line!()).into(), "combined source map does not match input".to_string()));
     }
-    frame.input = Some(Input { pointer: text.as_ptr() as usize, length: text.len(), segments });
+    frame.input = Some(Input { pointer: text.as_ptr() as usize, length: text.len(), segments, expansion: None });
     scope(frame, f)
+}
+
+pub(crate) fn with_expanded_source<T>(
+    original: &str, expanded: &str, chunks: Vec<ExpansionChunk>, f: impl FnOnce() -> Result<T, AsmError>,
+) -> Result<T, AsmError> {
+    let Some(mut frame) = active() else { return f() };
+    if let Some(input) = &mut frame.input {
+        if input.pointer == original.as_ptr() as usize && input.length == original.len() {
+            input.pointer = expanded.as_ptr() as usize;
+            input.length = expanded.len();
+            input.expansion = Some(Rc::new(ExpansionMap { original_length: original.len(), chunks }));
+            return scope(frame, f);
+        }
+    }
+    f()
 }
 
 pub(crate) fn source_span(input: &str, start: usize, end: usize) -> Result<Option<SourceSpan>, AsmError> {
@@ -248,6 +277,24 @@ pub(crate) fn source_span(input: &str, start: usize, end: usize) -> Result<Optio
     if mapping.pointer != input.as_ptr() as usize || mapping.length != input.len() {
         return Ok(None);
     }
+    let (start, end) = if let Some(expansion) = &mapping.expansion {
+        if start == mapping.length {
+            (expansion.original_length, expansion.original_length)
+        } else {
+            let index = expansion.chunks.partition_point(|chunk| chunk.expanded.end <= start);
+            let chunk = expansion.chunks.get(index).ok_or_else(||
+                AsmError::GeneralError((file!(), line!()).into(), "missing assembly expansion source range".to_string()))?;
+            if chunk.generated {
+                (chunk.source.start, chunk.source.end)
+            } else {
+                let original_start = chunk.source.start + start - chunk.expanded.start;
+                let original_end = chunk.source.start + end.min(chunk.expanded.end) - chunk.expanded.start;
+                (original_start, original_end)
+            }
+        }
+    } else {
+        (start, end)
+    };
     let segment = mapping.segments.iter().find(|segment| segment.start <= start && start <= segment.end);
     match segment {
         Some(segment) => frame.run.borrow().context.source_span(
