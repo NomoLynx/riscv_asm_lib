@@ -45,6 +45,7 @@ The current codebase includes the following updates and fixes:
 - Expand pseudo-instructions into real instructions during a second-round pass.
 - Support multi-file assembly projects through `ASMSolution` and INI configuration.
 - Read Markdown data tables into `.data` sections with `.data.md` helpers.
+- Load Mermaid packet companions as `.equ` byte-offset aliases in a `.data` section.
 - Generate assembly from Mermaid state diagrams.
 - Support `Zba`, `Zbb`, `Zbs`, `F`, `D`, and main integer/CSR instruction families.
 - Expose a C-friendly crate interface for embedding from native tooling.
