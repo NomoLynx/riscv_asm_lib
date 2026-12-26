@@ -23,6 +23,7 @@ use super::linker_layout::{self, LinkerLayout, PAGE_SIZE};
 use super::elf_file::code_section::CodeSection;
 use super::elf_file::data_section::ReadOnlySection;
 use super::elf_file::data_section::DataSection;
+use super::elf_file::traits::ToMarkdown as ElfToMarkdown;
 use super::elf_section::*;
 use super::elf_file::*;
 use super::machinecode::MachineCode;
@@ -1880,7 +1881,6 @@ impl AsmProgram {
             )?;
         }
 
-        Self::record_linker_artifacts(&elf_file);
         Ok(elf_file)
     }
 
@@ -1965,19 +1965,20 @@ impl AsmProgram {
         section_structure.update();
         elf_file <<= &section_structure;
 
-        Self::record_linker_artifacts(&elf_file);
+        Self::record_linker_artifacts(|| ElfToMarkdown::to_markdown(&elf_file));
         Ok(elf_file)
     }
 
-    fn record_linker_artifacts(elf_file: &ElfFile) {
-        use super::elf_file::traits::ToMarkdown;
-        diagnostics::artifact("linker.md", || elf_file.to_markdown().into_bytes());
-        if let Some(reporter) = current_reporter() {
-            if reporter.trace_enabled() {
-                let markdown = elf_file.to_markdown();
-                reporter.snapshot("asm-linker.md", &markdown);
-            }
+    fn record_linker_artifacts(render: impl FnOnce() -> String) {
+        let reporter = current_reporter().filter(|reporter| reporter.trace_enabled());
+        if reporter.is_none() && !diagnostics::artifacts_enabled() {
+            return;
         }
+        let markdown = render();
+        if let Some(reporter) = reporter {
+            reporter.snapshot("asm-linker.md", &markdown);
+        }
+        diagnostics::artifact("linker.md", || markdown.into_bytes());
     }
 
     /// get all directives defined in the program
@@ -2107,14 +2108,18 @@ impl AsmProgram {
         self.generate_debug_asm_code(config)?;
 
         let elf_file = self.generate_non_dynamic_elf(code_bin, &segment_headers, config)?;
-        // debug_string(format!("No external symbol found, generate a non-dynamic elf file\r\n"));
-
-        diagnostics::phase("serialize", || if *config.get_build_target() == 4 {
-            elf_file.to_bytes32().map_err(|error|
-                AsmError::GeneralError((file!(), line!()).into(), error))
-        } else {
-            elf_file.try_to_bytes().map_err(|error| AsmError::GeneralError((file!(), line!()).into(), error))
-        })
+        let is_elf32 = *config.get_build_target() == 4;
+        if !is_elf32 {
+            Self::record_linker_artifacts(|| ElfToMarkdown::to_markdown(&elf_file));
+        }
+        let bytes = diagnostics::phase("serialize", || {
+            let result = if is_elf32 { elf_file.to_bytes32() } else { elf_file.try_to_bytes() };
+            result.map_err(|error| AsmError::GeneralError((file!(), line!()).into(), error))
+        })?;
+        if is_elf32 {
+            Self::record_linker_artifacts(|| elf_file.to_elf32_markdown(&bytes));
+        }
+        Ok(bytes)
     }
 
     /// this is the linker function and it generates the binary

@@ -387,6 +387,63 @@ fn trace_preserves_rv32_static_and_rv64_dynamic_outputs() {
 }
 
 #[test]
+fn rv32_linker_markdown_matches_serialized_elf() {
+    use core_utils::diagnostics::{CompilationMetadata, CompilationSession, Outcome, ReportingOptions};
+    use riscv_asm_lib::r5asm::elf_file::hex_to_bytes;
+
+    let dir = TestDir::new();
+    let program = format!("{PROGRAM}\n.bss\nscratch:\n.zero 16\n");
+    let layout = format!(
+        "# RV32 layout\n\n```r5ld-v1\n{SCRIPTED_TEXT}\n[region.RAM]\norigin = 0x800000\nlength = 0x2000\n[section.data]\nregion = RAM\n[section.bss]\nregion = RAM\n```\n",
+    );
+    let manifest = layout_manifest(&dir, &program, &layout, "enable_htif = true\n[codegen]\nbuild_target = 4\n");
+    let output = dir.0.join("result.elf");
+    let options = ReportOptions {
+        report_root: Some(dir.0.join("artifacts")), artifacts: true,
+        ..ReportOptions::default()
+    };
+    let session = CompilationSession::new(CompilationMetadata::default(), ReportingOptions {
+        directory: Some(dir.0.join("snapshots")), trace: true, console: false,
+    }).unwrap();
+    let reporter = session.reporter();
+    let outcome = {
+        let _entered = reporter.enter();
+        build_asm_from_ini_with_report(text(&manifest), text(&output), &options)
+    };
+    outcome.result.unwrap();
+    session.finish(Outcome::Succeeded).unwrap();
+
+    let artifact = fs::read_dir(outcome.report_directory.unwrap().join("artifacts")).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.file_name().unwrap().to_str().unwrap().ends_with("linker.md")).unwrap();
+    let markdown = fs::read_to_string(artifact).unwrap();
+    let snapshot = fs::read_to_string(reporter.directory().unwrap().join("asm-linker.md")).unwrap();
+    assert_eq!(snapshot, markdown);
+
+    let report = parser_lib::markdown_lang::parse(&markdown).unwrap();
+    let elf = fs::read(output).unwrap();
+    let half = |at| usize::from(u16::from_le_bytes(elf[at..at + 2].try_into().unwrap()));
+    let word = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let headers = report.get_codes_after_header("ELF Header");
+    assert_eq!(headers.len(), 1);
+    assert_eq!(hex_to_bytes(headers[0].get_code()).unwrap(), elf[..half(40)]);
+
+    let program_headers = report.get_codes_after_header("Program Headers");
+    let segments = report.get_codes_after_header("Segments");
+    assert_eq!(program_headers.len(), half(44));
+    assert_eq!(segments.len(), program_headers.len());
+    let table = word(&elf, 28);
+    let len = half(42);
+    for (index, (header, segment)) in program_headers.iter().zip(segments).enumerate() {
+        let entry = &elf[table + index * len..table + (index + 1) * len];
+        assert_eq!(hex_to_bytes(header.get_code()).unwrap(), entry);
+        let offset = word(entry, 4);
+        let size = word(entry, 16);
+        assert_eq!(hex_to_bytes(segment.get_code()).unwrap(), elf[offset..offset + size]);
+    }
+}
+
+#[test]
 fn ambiguous_branch_symbols_and_unconfigured_externals_are_diagnostics_not_panics() {
     let dir = TestDir::new();
     let source = dir.write("duplicate.s", ".text\n_start:\nj duplicate\nduplicate:\naddi a0, x0, 1\nduplicate:\necall\n");

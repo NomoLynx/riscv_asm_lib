@@ -363,7 +363,8 @@ payload. The ELF records one memory address per segment (`p_paddr = p_vaddr`);
 file offsets are assigned independently. PC-relative references must still
 fit the RISC-V instruction or relocation that encodes them. Inspect the
 resolved segments with `readelf -h -l` or in the existing `linker.md` report
-artifact.
+artifact. For RV32, the artifact and the `asm-linker.md` trace snapshot show
+the serialized ELF32 header and program headers.
 
 This is not GNU `.ld` syntax. V1 does not support separate load addresses,
 input-section wildcards, expression-defined symbols, or custom program headers.
