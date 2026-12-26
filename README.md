@@ -45,7 +45,6 @@ The current codebase includes the following updates and fixes:
 - Expand pseudo-instructions into real instructions during a second-round pass.
 - Support multi-file assembly projects through `ASMSolution` and INI configuration.
 - Read Markdown data tables into `.data` sections with `.data.md` helpers.
-- Load Mermaid packet companions as `.equ` byte-offset aliases in a `.data` section.
 - Generate assembly from Mermaid state diagrams.
 - Support `Zba`, `Zbb`, `Zbs`, `F`, `D`, and main integer/CSR instruction families.
 - Expose a C-friendly crate interface for embedding from native tooling.
@@ -335,6 +334,10 @@ Example markdown:
 This can be stored next to the `.s` file as a matching `.data.md` entry and merged into the assembled program automatically.
 
 This is useful for keeping tables, constants, and payload data close to the code that uses them.
+
+Mermaid `packet` diagrams in `<source>.data/` expose byte offsets as `PacketName_field`
+constants without allocating data. For example, `li t0, Header_length` loads the byte
+offset of the `length` field in a packet titled `Header`.
 
 ---
 
