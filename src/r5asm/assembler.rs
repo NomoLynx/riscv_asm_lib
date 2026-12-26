@@ -559,7 +559,9 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
                 match mermaid_type {
                     Some(MermaidType::State(state)) => from_state1_to_asm(&state),
                     Some(MermaidType::Sequence(seq)) => Ok(get_seqdata_from_diagram(&seq, &file)),
-                    Some(MermaidType::Packet(packet)) => Ok(get_offsets_from_packet_section(&packet)),
+                    Some(MermaidType::Packet(packet)) => {
+                        Ok(format!(".data\n{}", get_offsets_from_packet_section(&packet)))
+                    }
                     _ => Err(AsmError::GeneralError((file!(), line!()).into(), format!("Unsupported Mermaid type for file: {file:?}"))),
                 }
             }
@@ -644,6 +646,28 @@ use super::*;
         let summary = session.finish(outcome).unwrap();
         assert_eq!(summary.errors, 0, "the owning frontend publishes diagnostics");
         std::fs::read_to_string(summary.report_directory.unwrap().join("events.jsonl")).unwrap()
+    }
+
+    #[test]
+    fn packet_companion_offsets_reach_native_object() {
+        use crate::r5asm::object_file::{compile_relocatable, read_object, NativeSectionKind};
+
+        let directory = ReportingDirectory::new("packet-offset");
+        let source = directory.0.join("load_value.s");
+        let companions = source.with_extension("data");
+        std::fs::write(&source, ".text\nload_value:\nlw a0, t0, TestPacket_value\nret\n").unwrap();
+        std::fs::create_dir(&companions).unwrap();
+        std::fs::write(
+            companions.join("packet.mermaid"),
+            "---\ntitle: \"TestPacket\"\n---\npacket\n0-31: \"tag\"\n32-63: \"value\"\n",
+        ).unwrap();
+
+        let mut config = CodeGenConfiguration::default();
+        let program = load_asm_source(source.to_str().unwrap(), &mut config).unwrap();
+        let bytes = compile_relocatable(&program, &Default::default(), &[], &mut config).unwrap();
+        let object = read_object(&bytes).unwrap();
+        let text = object.sections.iter().find(|section| section.kind == NativeSectionKind::Text).unwrap();
+        assert!(text.data.starts_with(&0x0042_a503_u32.to_le_bytes())); // lw a0, 4(t0)
     }
 
     #[test]
