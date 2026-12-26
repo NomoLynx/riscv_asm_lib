@@ -750,6 +750,26 @@ mod tests {
     }
 
     #[test]
+    fn gnu_srodata_constants_are_read_only_and_relocatable() {
+        let mut config = CodeGenConfiguration::default();
+        let program = parse_asm(
+            ".text\nentry:\n ld a0, mask\n ret\n\
+             .section .srodata.cst8, \"aM\", @progbits, 8\n .align 3\nmask:\n .dword 0x7f7f7f7f7f7f7f7f\n",
+            &mut config,
+        ).unwrap();
+        let object = read_object(
+            &compile_relocatable(&program, &HashSet::from(["entry".into()]), &[], &mut config).unwrap(),
+        ).unwrap();
+        let (section, constants) = object.sections.iter().enumerate()
+            .find(|(_, section)| section.kind == NativeSectionKind::ReadOnly).unwrap();
+        assert_eq!(constants.alignment, 8);
+        assert_eq!(constants.data, [0x7f; 8]);
+        let high = object.relocations.iter().find(|r| r.kind == object::elf::R_RISCV_PCREL_HI20).unwrap();
+        assert_eq!(object.symbols[high.symbol].definition, NativeSymbolDefinition::Section(section, 0));
+        assert!(parse_asm(".section .srodata.cst8,\"aw\",@progbits,8\n .dword 1\n", &mut config).is_err());
+    }
+
+    #[test]
     fn object_roundtrip_preserves_native_code_exports_and_address_relocations() {
         let mut config = CodeGenConfiguration::default();
         let source = parse_asm(

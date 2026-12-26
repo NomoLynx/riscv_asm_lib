@@ -54,7 +54,14 @@ fn parse_asm_use_default_config_inner(input:&str) -> Result<AsmProgram, AsmError
 
 pub fn parse_asm(input:&str, config:&mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
     diagnostics::legacy(|| diagnostics::with_source("<memory>", input, None, || {
-        diagnostics::phase("parse", || run_stage("asm.parse", || parse_asm_inner(input, config)))
+        diagnostics::phase("parse", || run_stage("asm.parse", || {
+            if let Some(expansion) = super::gnu_macros::expand(input)? {
+                diagnostics::with_expanded_source(input, &expansion.text, expansion.chunks,
+                    || parse_asm_inner(&expansion.text, config, true))
+            } else {
+                parse_asm_inner(input, config, false)
+            }
+        }))
     }))
 }
 
@@ -62,7 +69,7 @@ pub fn parse_asm_with_report(input: &str, config: &mut CodeGenConfiguration, opt
     diagnostics::with_report(options, || parse_asm(input, config))
 }
 
-fn parse_asm_inner(input:&str, config:&mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
+fn parse_asm_inner(input:&str, config:&mut CodeGenConfiguration, expanded: bool) -> Result<AsmProgram, AsmError> {
     let mut pairs = match R5AsmParser::parse(Rule::asm_prog, input) {
         Ok(pairs) => pairs,
         Err(error) => {
@@ -71,8 +78,9 @@ fn parse_asm_inner(input:&str, config:&mut CodeGenConfiguration) -> Result<AsmPr
                 InputLocation::Span((start, end)) => (start, end),
             };
             let source = diagnostics::source_span(input, start, end)?;
+            let line = source.as_ref().filter(|_| expanded)
+                .map_or_else(|| pest_error_to_line(&error), |source| source.start.line);
             diagnostics::note_failure("ASM_PARSE", &format!("assembly syntax error: {:?}", error.variant), source, None);
-            let line = pest_error_to_line(&error);
             return Err(AsmError::GeneralError((file!(), line!()).into(), format!("Assembler parsing error: {error} @ {line}")));
         }
     };
