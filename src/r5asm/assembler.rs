@@ -559,7 +559,7 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
                 match mermaid_type {
                     Some(MermaidType::State(state)) => from_state1_to_asm(&state),
                     Some(MermaidType::Sequence(seq)) => Ok(get_seqdata_from_diagram(&seq, &file)),
-                    Some(MermaidType::Packet(packet)) => Ok(get_offsets_from_packet_section(&packet)),
+                    Some(MermaidType::Packet(packet)) => Ok(format!(".data\n{}", get_offsets_from_packet_section(&packet))),
                     _ => Err(AsmError::GeneralError((file!(), line!()).into(), format!("Unsupported Mermaid type for file: {file:?}"))),
                 }
             }
@@ -644,6 +644,25 @@ use super::*;
         let summary = session.finish(outcome).unwrap();
         assert_eq!(summary.errors, 0, "the owning frontend publishes diagnostics");
         std::fs::read_to_string(summary.report_directory.unwrap().join("events.jsonl")).unwrap()
+    }
+
+    #[test]
+    fn loads_mermaid_packet_offsets_from_a_companion() {
+        let directory = ReportingDirectory::new("packet-companion");
+        let input = directory.0.join("packet.s");
+        let companions = directory.0.join("packet.data");
+        std::fs::write(&input, ".text\n_start:\naddi a0, zero, 0\n").unwrap();
+        std::fs::create_dir(&companions).unwrap();
+        std::fs::write(
+            companions.join("layout.mermaid"),
+            "---\ntitle: \"Layout\"\n---\npacket\n0-7: \"tag\"\n8-31: \"_pad0\"\n32-63: \"payload\"\n",
+        ).unwrap();
+
+        let program = load_asm_source(input.to_str().unwrap(), &mut CodeGenConfiguration::default())
+            .expect("load packet offsets alongside the assembly source");
+        let offsets = program.get_equals();
+        assert_eq!(offsets.get("Layout_tag").map(String::as_str), Some("0"));
+        assert_eq!(offsets.get("Layout_payload").map(String::as_str), Some("4"));
     }
 
     #[test]
