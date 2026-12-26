@@ -32,7 +32,11 @@ impl Section {
             from_pair_template(pair, Rule::section, config, |rule:Vec<(Rule, Pair<Rule>)>, config| {
                 match rule.as_slice() {
                     [(Rule::section_tag, p), others @ ..] => {
-                        let section_type = SectionType::from_str(p.as_str()).ok_or(AsmError::IncompatibleType((file!(), line!()).into()))?;
+                        let section_type = if p.clone().into_inner().next().is_some_and(|tag| tag.as_rule() == Rule::gnu_srodata_cst8) {
+                            SectionType::Readonlydata
+                        } else {
+                            SectionType::from_str(p.as_str()).ok_or(AsmError::IncompatibleType((file!(), line!()).into()))?
+                        };
                         let mut items = Vec::default();
                         for (_m, n) in others {
                             let rr = SectionItem::from_pair(n, config);

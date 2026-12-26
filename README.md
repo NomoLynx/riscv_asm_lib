@@ -40,6 +40,13 @@ The current codebase includes the following updates and fixes:
   on indirect `jalr`/`jr`; direct ELF assembly rejects those forms.
   Single-operand `.p2align` sets power-of-two layout alignment with zero
   data padding or whole 4-byte NOPs in executable code.
+- GNU `.macro`/`.endm` supports statement-start calls with positional integer
+  literal arguments, `\parameter` substitution outside quoted text, and nested
+  `.if`/`.ifeq`/`.ifne` with `.else`/`.endif` in the body. Macro bodies do not
+  expand other macro calls. Generated instructions retain the invocation as
+  their diagnostic source.
+- `.section .srodata.cst8,"aM",@progbits,8` maps to read-only data. The
+  native linker preserves data and alignment but does not deduplicate entries.
 - Emit ELF binaries for executables and shared libraries.
 - Link bare-metal HTIF executables for RV32 (`ELF32`) and RV64 (`ELF64`) with automatic 64-byte-aligned `tohost`/`fromhost` `.data` allocation and static `.symtab`/`.strtab` emission.
 - Expand pseudo-instructions into real instructions during a second-round pass.

@@ -4,7 +4,12 @@ asm_prog = { SOI ~ (global_option | weak_directive | statement_separator)* ~ sec
 section = { section_tag ~ (label | instruction | directive | statement_separator)* }
 statement_separator = _{ ";" }
 
-section_tag = { ".text" | ".data" | ".bss" | ".rodata"} 
+section_tag = { ".text" | ".data" | ".bss" | ".rodata" | gnu_srodata_cst8 }
+gnu_srodata_cst8 = ${
+    ".section" ~ (" " | "\t")+ ~ ".srodata.cst8" ~ hspace ~ "," ~ hspace ~ "\"aM\""
+    ~ hspace ~ "," ~ hspace ~ "@progbits" ~ hspace ~ "," ~ hspace ~ "8"
+    ~ !(hspace ~ !(NEWLINE | ";" | "#" | EOI))
+}
 label = ${ (numeric_label | symbol) ~ ":" }
 numeric_label = @{ ASCII_DIGIT+ }
 numeric_label_ref = @{ ASCII_DIGIT+ ~ ("b" | "f") ~ !(ASCII_ALPHANUMERIC | "_" | "." | "$") }
@@ -868,6 +873,14 @@ constant_high_op = { "*" | "/" | "%" | "<<" | ">>" }
 constant_bit_op = { "&" | "|" | "^" }
 constant_sum_op = { "+" | "-" }
 hspace = _{ (" " | "\t")* }
+gnu_macro_source = ${ SOI ~ (gnu_macro_statement ~ (NEWLINE | ";"))* ~ gnu_macro_statement ~ EOI }
+gnu_macro_statement = { gnu_macro_code ~ ("#" ~ (!NEWLINE ~ ANY)*)? }
+gnu_macro_code = {
+    (string | single_character | space_identifier | gnu_macro_parameter | (!(NEWLINE | ";" | "#" | "\"" | "`") ~ ANY))*
+}
+gnu_macro_parameter = @{ "\\" ~ ("_" | ASCII_ALPHA) ~ ("_" | ASCII_ALPHANUMERIC)* }
+gnu_macro_argument = ${ SOI ~ integer ~ EOI }
+gnu_macro_condition = ${ SOI ~ constant_immediate ~ EOI }
 shamt = _{ integer | var_name }
 option = { ^"rne" | ^"rtz" | ^"rdn" | ^"rup" | ^"rmm" | ^"dyn" | ^"aqrel" | ^"aqrl" | ^"aq" | ^"rel" | ^"rl" | ^"v0.t" }
 

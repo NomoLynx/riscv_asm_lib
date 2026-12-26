@@ -44,6 +44,7 @@ mod atomic_regression_tests;
 pub mod code_gen_config;
 pub mod asm_solution;
 pub mod assembler;
+mod gnu_macros;
 pub mod elf_file;
 pub mod traits;
 pub mod label_offset;
