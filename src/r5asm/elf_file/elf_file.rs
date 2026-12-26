@@ -78,6 +78,10 @@ impl ElfFile {
         self.update_header();
     }
 
+    pub(crate) fn add_placed_load(&mut self, header: ProgramHeader, data: Vec<u8>) {
+        self.add_segment_entry(header, data, SegmentPlacement::Fixed(header.get_file_offset()));
+    }
+
     pub fn program_headers(&self) -> Vec<ProgramHeader> {
         self.segment_entries.iter().map(|entry| entry.header).collect()
     }

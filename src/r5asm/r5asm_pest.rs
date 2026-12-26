@@ -330,6 +330,49 @@ impl SectionItem2 {
         }
     }
 
+    pub(crate) fn layout_immediate(&self, labels: &LabelOffsetTable) -> Result<Option<u32>, AsmError> {
+        let Some(inc) = self.get_inc() else { return Ok(None) };
+        if inc.indirect_low_anchor {
+            // Let the ordinary resolver enforce the object-only relocation rule.
+            return Ok(None);
+        }
+        let Some(name) = inc.get_imm().and_then(|imm| imm.to_string_option()) else { return Ok(None) };
+        let rel = inc.get_rel_fun().map(|name| name.to_ascii_lowercase());
+        let pc = self.get_offset2(labels);
+        let pc = if rel.as_deref() == Some("%pcrel_lo_la") {
+            // `la` and symbolic load/store pairs use the preceding AUIPC's PC.
+            pc.checked_sub(4).ok_or_else(|| AsmError::ConversionFailed(
+                (file!(), line!()).into(), "PC-relative pair has no preceding instruction address".into(),
+            ))?
+        } else {
+            pc
+        };
+        let Some(target) = labels.get_offset(&name, pc, None) else { return Ok(None) };
+        let displacement = target as i128 - pc as i128;
+        match rel.as_deref() {
+            Some("%pcrel_hi" | "%pcrel_lo" | "%pcrel_hi_la" | "%pcrel_lo_la") => {
+                let high = (displacement + 0x800) >> 12;
+                if !(-0x80000..=0x7ffff).contains(&high) {
+                    return Err(AsmError::ConversionFailed(
+                        (file!(), line!()).into(),
+                        format!("PC-relative reference to '{name}' is out of AUIPC range (displacement {displacement})"),
+                    ));
+                }
+                let value = if matches!(rel.as_deref(), Some("%pcrel_hi" | "%pcrel_hi_la")) {
+                    (high as u32) & 0xfffff
+                } else {
+                    (displacement as u32) & 0xfff
+                };
+                Ok(Some(value))
+            }
+            None if inc.is_pc_relative_branch_or_jump() => {
+                inc.check_layout_branch(displacement)?;
+                Ok(Some(displacement as u32))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// get offset with reference to the label offset table
     fn get_offset2(&self, labels:&LabelOffsetTable) -> usize {
         let offset = self.get_offset();

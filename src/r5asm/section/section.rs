@@ -74,21 +74,7 @@ impl Section {
     }
 
     pub (crate) fn update_item_offset(&mut self) -> Result<(), AsmError> {
-        let mut offset = 0usize;
-        for n in self.section_items.iter_mut() {
-            n.set_offset(offset);
-            if let Some(align) = n.get_align() {
-                let padding_size = calculate_padding((self.sectino_offset + offset) as u64, align) as usize;
-                n.set_padding_data(padding_size as u32);
-                offset += padding_size;
-            } else {
-                offset += n.get_item().get_size()?;
-            }
-        }
-
-        self.section_length = offset;
-
-        Ok(())
+        self.update_offsets(false)
     }
 
     /// get labels and the next item which is an instruction
@@ -142,21 +128,39 @@ impl Section {
     }
 
     pub (crate) fn update_offset_checked(&mut self) -> Result<(), AsmError> {
+        self.update_offsets(true)
+    }
+
+    fn update_offsets(&mut self, absolute: bool) -> Result<(), AsmError> {
         let mut rel_offset = 0usize;
         for item in self.section_items.iter_mut() {
-            let va = self.sectino_offset + rel_offset;
-            item.set_offset(va);
-            if let Some(align) = item.get_align() {
-                let padding_size = calculate_padding(va as u64, align) as usize;
-                item.set_padding_data(padding_size as u32);
-                rel_offset += padding_size;
-            } else {
-                rel_offset += item.get_item().get_size()?;
+            let va = self.sectino_offset.checked_add(rel_offset).ok_or_else(Self::address_overflow)?;
+            item.set_offset(if absolute { va } else { rel_offset });
+            let size = Self::item_size_at(item, va)?;
+            if item.get_align().is_some() {
+                item.set_padding_data(size as u32);
             }
+            rel_offset = rel_offset.checked_add(size).ok_or_else(Self::address_overflow)?;
         }
 
         self.section_length = rel_offset;
         Ok(())
+    }
+
+    pub(crate) fn item_size_at(item: &SectionItem2, address: usize) -> Result<usize, AsmError> {
+        if let Some(power) = item.get_align() {
+            if power < u64::BITS {
+                if let Ok(size) = u32::try_from(calculate_padding(address as u64, power)) {
+                    return Ok(size as usize);
+                }
+            }
+            return Err(AsmError::GeneralError((file!(), line!()).into(), "section alignment padding exceeds the supported range".into()));
+        }
+        item.get_item().get_size()
+    }
+
+    pub(crate) fn address_overflow() -> AsmError {
+        AsmError::GeneralError((file!(), line!()).into(), "section address or size overflow".into())
     }
 
     pub fn get_label_offset_table(&self) -> &LabelOffsetTable {

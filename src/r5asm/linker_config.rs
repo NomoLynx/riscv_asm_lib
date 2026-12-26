@@ -4,6 +4,8 @@ use rust_macro::*;
 
 use crate::r5asm::dynamic_structure::ExternalFunctionVersions;
 
+use super::linker_layout::LinkerLayout;
+
 #[derive(Debug, Clone, Accessors)]
 pub struct ExternalFileFunctions {
     file_name : String, 
@@ -41,6 +43,10 @@ pub struct LinkerConfig {
     needed_libs: Vec<String>,
     external_file_functions : Vec<ExternalFileFunctions>,
     xlen : u8,
+    #[getter(skip)]
+    #[setter(skip)]
+    #[get_mut(skip)]
+    layout: Option<LinkerLayout>,
 }
 
 impl LinkerConfig {
@@ -49,6 +55,14 @@ impl LinkerConfig {
             virutual_address_start,
             ..Default::default()
         }
+    }
+
+    pub(crate) fn layout(&self) -> Option<&LinkerLayout> {
+        self.layout.as_ref()
+    }
+
+    pub(crate) fn set_layout(&mut self, layout: LinkerLayout) {
+        self.layout = Some(layout);
     }
 
     pub fn add_needed_lib(&mut self, lib_name:&str) {
@@ -108,6 +122,7 @@ impl Default for LinkerConfig {
             needed_libs : Vec::default(),
             external_file_functions : Vec::default(),
             xlen : 64,
+            layout: None,
         }
     }
 }

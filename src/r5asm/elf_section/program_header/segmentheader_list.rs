@@ -21,6 +21,10 @@ impl SegmentHeaderList {
         self.data.len()
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&SectionType, &ProgramHeader)> {
+        self.data.iter().map(|item| (&item.section_type, &item.segment))
+    }
+
     pub fn insert(&mut self, index:usize, item:SegmentHeaderListItem) {
         self.data.insert(index, item);
     }

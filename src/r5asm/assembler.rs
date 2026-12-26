@@ -237,7 +237,9 @@ fn assemble_program_to_file(
     config: &mut CodeGenConfiguration,
 ) -> Result<(), AsmError> {
     run_stage("asm.rounds.second", || ast.second_round(config))?;
-    run_stage("asm.rounds.third", || ast.third_round())?;
+    if config.get_linker_config().layout().is_none() {
+        run_stage("asm.rounds.third", || ast.third_round())?;
+    }
     run_stage("asm.link", || ast.link_to_bin(output_file_name, config))?;
     if let Some(reporter) = current_reporter() {
         reporter.artifact("elf", output_file_name);

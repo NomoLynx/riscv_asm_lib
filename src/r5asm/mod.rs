@@ -57,6 +57,7 @@ pub mod external_label;
 pub mod alignment;
 pub mod elf_section;
 pub mod linker_config;
+mod linker_layout;
 pub mod macro_instruction;
 pub mod asm_error;
 pub mod diagnostics;

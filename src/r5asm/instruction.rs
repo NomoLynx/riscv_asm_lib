@@ -2625,6 +2625,23 @@ impl Instruction {
         )
     }
 
+    pub(crate) fn check_layout_branch(&self, displacement: i128) -> Result<(), AsmError> {
+        let range = match self.name.to_ascii_lowercase().as_str() {
+            "c.beqz" | "c.bnez" | "c.bltz" | "c.bgez" => -256..=254,
+            "c.j" | "c.jal" => -2048..=2046,
+            _ if self.inc_type == InstructionTypes::B => -4096..=4094,
+            _ if self.inc_type == InstructionTypes::J => -1048576..=1048574,
+            _ => return Ok(()),
+        };
+        if displacement & 1 != 0 || !range.contains(&displacement) {
+            return Err(AsmError::ConversionFailed(
+                (file!(), line!()).into(),
+                format!("'{}' displacement {displacement} is outside its aligned range {range:?}", self.name),
+            ));
+        }
+        Ok(())
+    }
+
     /// get imm value from imm string, if imm is label, then get label's address, 
     /// if imm is register, then get register's value
     pub fn get_imm_value(&self, labels:&LabelOffsetTable, regs:&Register, external_symbols: &Vec<ExternalLabel>, current_offset:usize) -> Result<u32, AsmError> {
