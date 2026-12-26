@@ -332,6 +332,10 @@ impl SectionItem2 {
 
     pub(crate) fn layout_immediate(&self, labels: &LabelOffsetTable) -> Result<Option<u32>, AsmError> {
         let Some(inc) = self.get_inc() else { return Ok(None) };
+        if inc.indirect_low_anchor {
+            // Let the ordinary resolver enforce the object-only relocation rule.
+            return Ok(None);
+        }
         let Some(name) = inc.get_imm().and_then(|imm| imm.to_string_option()) else { return Ok(None) };
         let rel = inc.get_rel_fun().map(|name| name.to_ascii_lowercase());
         let pc = self.get_offset2(labels);

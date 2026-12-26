@@ -106,6 +106,10 @@ fn linker_layout_rejects_unusable_requests_before_emitting_elf() {
         (PROGRAM, SCRIPTED_TEXT.to_string(), "start_address = 0x200000\n", "conflicts"),
         (PROGRAM, SCRIPTED_TEXT.to_string(), "is_build_lib = true\n", "only supports whole-program static"),
         (".text\n.globl _start\n_start:\necall\n", SCRIPTED_TEXT.to_string(), "", "only supports whole-program static"),
+        (
+            ".text\n_start:\nanchor:\nauipc t0, %pcrel_hi(target)\njalr a1, %pcrel_lo(anchor)(t0)\ntarget:\necall\n",
+            SCRIPTED_TEXT.to_string(), "", "indirect %pcrel_lo requires relocatable object output",
+        ),
         (PROGRAM, format!("[layout]\nentry = missing\n{SCRIPTED_TEXT}"), "", "entry 'missing' must name a label in executable text"),
         (PROGRAM, format!("{SCRIPTED_TEXT}address = 0x200004\n"), "", "not aligned"),
         (PROGRAM, SCRIPTED_TEXT.replace("0x400000", "4"), "", "does not fit"),
