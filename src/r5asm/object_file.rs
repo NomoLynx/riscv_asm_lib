@@ -753,6 +753,23 @@ mod tests {
     }
 
     #[test]
+    fn native_object_preserves_infinite_float_directives_and_reports_invalid_operands() {
+        let mut config = CodeGenConfiguration::default();
+        let source = parse_asm(
+            ".rodata\nvalues:\n .double inf\n .float -inf\n .float 1.5 + 2.0\n",
+            &mut config,
+        ).unwrap();
+        let bytes = compile_relocatable(&source, &HashSet::new(), &[], &mut config).unwrap();
+        let object = read_object(&bytes).unwrap();
+        let data = &object.sections.iter().find(|section| section.kind == NativeSectionKind::ReadOnly)
+            .unwrap().data;
+        assert_eq!(*data, [f64::INFINITY.to_le_bytes().as_slice(), &f32::NEG_INFINITY.to_le_bytes(),
+            &3.5f32.to_le_bytes()].concat());
+        let error = parse_asm(".data\n .double not_a_float\n", &mut config).unwrap_err();
+        assert!(error.get_error_message().contains("invalid floating operand"), "{error:?}");
+    }
+
+    #[test]
     fn gnu_srodata_constants_are_read_only_and_relocatable() {
         let mut config = CodeGenConfiguration::default();
         let program = parse_asm(
