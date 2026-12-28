@@ -87,6 +87,7 @@ slli.uw,true,false,false,,zba
 sh1add.uw,true,false,false,,zba
 sh2add.uw,true,false,false,,zba
 sh3add.uw,true,false,false,,zba
+th.addsl,true,false,false,,xtheadba
 clmul,true,false,false,,zbc|zbkc
 clmulr,true,false,false,,zbc
 clmulh,true,false,false,,zbc|zbkc

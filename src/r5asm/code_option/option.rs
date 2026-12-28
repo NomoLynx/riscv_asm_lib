@@ -21,6 +21,9 @@ pub struct CodeOption {
     zhinxmin_enabled: bool,
     rve_enabled: bool,
     rve_disabled: bool,
+    #[getter(skip)]
+    #[setter(skip)]
+    xtheadba: Option<bool>,
     operation: Option<OptionOperation>,
 }
 
@@ -30,6 +33,9 @@ impl CodeOption {
         let add = tok.starts_with('+');
         let name = tok[1..].to_ascii_lowercase();
         let ext = Ext::from_name(&name).expect("grammar guarantees a valid name");
+        if ext == Ext::Xtheadba {
+            self.xtheadba = Some(add);
+        }
         if add {
             self.explicit.insert(ext);
             if ext == Ext::E {
@@ -186,6 +192,7 @@ impl CodeOption {
             zhinxmin_enabled: false,
             rve_enabled: false,
             rve_disabled: false,
+            xtheadba: None,
             operation: None,
         }
     }
@@ -211,6 +218,13 @@ impl Add for CodeOption {
         result.explicit.union(&other.explicit);
         result.effective.union(&other.effective);
         result.ever_enabled.union(&other.ever_enabled);
+        if let Some(enabled) = other.xtheadba {
+            result.xtheadba = Some(enabled);
+            if !enabled {
+                result.explicit.remove(Ext::Xtheadba);
+                result.effective.remove(Ext::Xtheadba);
+            }
+        }
         result.relax |= other.relax;
         result.pic |= other.pic;
         result.zcmt_text_words |= other.zcmt_text_words;

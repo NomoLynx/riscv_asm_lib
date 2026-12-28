@@ -86,6 +86,7 @@ option_directive_param = {
 // Longest first: PEG takes the first alternative that matches,
 // so "zvfhmin" must come before "zvfh", and "zkn" before "zk".
 arch_ext_name = {
+    "xtheadba" |
     "shcounterenw" | "sscounterenw" | "zihintpause" | "shvstvala" | "shvstvecd" | "smcntrpmf" | "smstateen" | "ssstateen" |
     "zihintntl" | "zvl16384b" | "zvl32768b" | "zvl65536b" | "shvsatpa" | "smcdeleg" | "smcsrind" | "smdbltrp" |
     "sscofpmf" | "sscsrind" | "ssdbltrp" | "ssstrict" | "zhinxmin" | "ziccamoa" | "zifencei" | "zvfbfmin" |
@@ -154,6 +155,7 @@ basic_instructions = {
     rv_zbc_instructions |       //Zbc extension
     rv_zicond_instructions |    //Zicond extension
     rv_zba_instructions |       //Zba extension
+    rv_xtheadba_instructions |
     rv_v_instructions |         //vector extension (RVV)
     base_integer_instructions | //basic 32 integer
     rvc_instructions |          //compressed 16-bit extension
@@ -165,6 +167,9 @@ basic_instructions = {
     rvf_instructions        |       //floating points extension
     rvf64_128_instructions
 }
+
+rv_xtheadba_instructions = { #inc_name = xtheadba_addsl ~ rd ~ "," ~ rs1 ~ "," ~ rs2 ~ "," ~ integer }
+xtheadba_addsl = @{ ^"th.addsl" ~ !(ASCII_ALPHANUMERIC | "_" | ".") }
 
 base_integer_instructions = { 
     #inc_name = base_integer_instructions_load_incs ~ rd ~ "," ~ (integer_operand | relocation_function) ~ "(" ~ rs1 ~ ")" |

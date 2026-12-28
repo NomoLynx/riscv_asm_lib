@@ -110,6 +110,7 @@ impl OpCode {
             "SH1ADD.UW" => Some(Self::Sh1adduw),
             "SH2ADD.UW" => Some(Self::Sh2adduw),
             "SH3ADD.UW" => Some(Self::Sh3adduw),
+            "TH.ADDSL" => Some(Self::Thaddsl),
 
             //RV32/64 Zbc extension ops
             "CLMUL" => Some(Self::Clmul),
@@ -409,8 +410,10 @@ impl OpCode {
     }
 
     pub (crate) fn get_instruction_type(&self) -> InstructionTypes {
-        let v = self.get_value();
-        Self::to_instruction_type(v as u32)
+        match self {
+            Self::Thaddsl => InstructionTypes::R,
+            _ => Self::to_instruction_type(self.get_value() as u32),
+        }
     }
 
     pub fn get_instruction_type_from_string(str:&str) -> Result<InstructionTypes, AsmError> {
