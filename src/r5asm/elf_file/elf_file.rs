@@ -12,6 +12,9 @@ use super::traits::*;
 
 pub type ElfHeader = Elf64Header;
 
+pub(crate) const ELF32_HEADER_SIZE: usize = 52;
+pub(crate) const ELF32_PROGRAM_HEADER_SIZE: usize = 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentPlacement {
     Auto,
@@ -210,8 +213,8 @@ impl ElfFile {
     ) -> Result<usize, String> {
         self.validate_layout(headers)?;
         let mut end = if is_elf32 {
-            52usize
-                .checked_add(headers.len().checked_mul(32).ok_or("ELF32 phdr table overflow")?)
+            ELF32_HEADER_SIZE
+                .checked_add(headers.len().checked_mul(ELF32_PROGRAM_HEADER_SIZE).ok_or("ELF32 phdr table overflow")?)
                 .ok_or("ELF32 header end overflow")?
         } else {
             Elf64Header::SERIALIZED_SIZE
@@ -342,18 +345,18 @@ impl ElfFile {
         let headers = self.layout_program_headers();
         self.validate_layout(&headers)?;
         let count = u16::try_from(headers.len()).map_err(|_| "Too many ELF32 segments")?;
-        let table_end = 52 + headers.len() * 32;
+        let table_end = ELF32_HEADER_SIZE + headers.len() * ELF32_PROGRAM_HEADER_SIZE;
         let narrow = |value: u64| u32::try_from(value).map_err(|_| format!("ELF32 field exceeds 32 bits: {value:#x}"));
-        let mut bytes = vec![0u8; 52];
+        let mut bytes = vec![0u8; ELF32_HEADER_SIZE];
         bytes[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
         bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
         bytes[18..20].copy_from_slice(&243u16.to_le_bytes());
         bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
         bytes[24..28].copy_from_slice(&narrow(self.header.get_e_entry())?.to_le_bytes());
-        bytes[28..32].copy_from_slice(&52u32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&(ELF32_HEADER_SIZE as u32).to_le_bytes());
         bytes[36..40].copy_from_slice(&(self.header.get_e_flags() & 0x9).to_le_bytes());
-        bytes[40..42].copy_from_slice(&52u16.to_le_bytes());
-        bytes[42..44].copy_from_slice(&32u16.to_le_bytes());
+        bytes[40..42].copy_from_slice(&(ELF32_HEADER_SIZE as u16).to_le_bytes());
+        bytes[42..44].copy_from_slice(&(ELF32_PROGRAM_HEADER_SIZE as u16).to_le_bytes());
         bytes[44..46].copy_from_slice(&count.to_le_bytes());
         if has_sections {
             bytes[32..36].copy_from_slice(&narrow(self.header.get_e_shoff())?.to_le_bytes());
