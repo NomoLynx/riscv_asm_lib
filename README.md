@@ -12,6 +12,10 @@ Current crate version: **0.9.0**
 
 The current codebase includes the following updates and fixes:
 
+- **2026-12-27**: Refreshed the instruction audit against source and the official
+  RISC-V 2026-01-20 ISA corpus. Current coverage includes `Q`, `H`, the
+  RV32 scalar-crypto forms, extended atomics/CMO/CFI/hint families, and the
+  official base-`V` mnemonic corpus in the pattern-driven vector parser/emitter.
 - **2026-12-14**: Added opt-in bare-metal HTIF protocol linker support (`enable_htif` / `htif`), automatically synthesizing 64-byte-aligned 8-byte `tohost` and `fromhost` `.data` symbols, keeping `.globl` builds on the static `ET_EXEC` path, and emitting static `.symtab`/`.strtab` section tables for both ELF64 (RV64) and ELF32 (RV32).
 - **2026-12-13**: Updated coverage documentation for Chapter 28 `Zc` code-size reduction instructions, Chapter 29 bit-manipulation support, and the expanded Chapter 30 RVV vector instruction families.
 - **2026-12-05**: Reworked compact label resolution so branch and jump targets remain correct after instruction widths change; fixed fixed-width PLT behavior and cached instruction-register metadata lookups for faster repeated queries.
@@ -450,32 +454,65 @@ This is designed to help turn visual workflow/state diagrams into assembly logic
 
 ## Supported instruction families
 
-This assembler supports a practical, project-oriented subset of the RISC-V instruction set as defined by the grammar in `src/r5asm/r5asm.pest`. The current implementation covers the following families:
+This assembler has broad scalar and selected vector extension coverage. The
+instruction surface is defined by `src/r5asm/r5asm.pest`, the scalar opcode and
+metadata tables, and the specialized emitters in `src/r5asm/*_instructions.rs`
+and `src/r5asm/vector_incs/vector_emitter.rs`. The current source-backed
+families include:
 
-- **RV32I / RV64I / RV128-oriented integer subset** — base integer arithmetic, logic, shifts, branches, loads/stores, `jal`/`jalr`, and RV64/128-style widened forms such as `addiw`, `addw`, `slliw`, `sllw`, and `sext.w`
+- **I / E** — RV32/RV64 base integer encodings and the reduced-register `E`
+  execution path, including arithmetic, logic, shifts, branches, loads/stores,
+  `jal`/`jalr`, fences, `ecall`, and `ebreak`
 - **RVC** — compressed 16-bit instructions in the project-supported subset
 - **M** — multiply/divide/remainder operations, including `mul`, `div`, `rem`, and RV64 word variants such as `mulw`, `divw`, and `remw`
-- **A** — atomic operations including `lr.w`, `sc.w`, `amoswap.*`, `amoadd.*`, `amoxor.*`, `amoand.*`, `amoor.*`, `amomin.*`, and `amomax.*`, plus RV64 128-bit atomic forms
+- **A / Zaamo / Zalrsc** — load-reserved/store-conditional and the RV32/RV64
+  atomic memory-operation encodings
 - **Zba** — address-generation instructions such as `sh1add`, `sh2add`, `sh3add`, `add.uw`, `sh1add.uw`, `sh2add.uw`, `sh3add.uw`, and `slli.uw`
 - **Zbb** — basic bit-manip operations including `andn`, `orn`, `xnor`, `rol`, `ror`, `rori`, `clz`, `ctz`, `cpop`, `sext.b`, `sext.h`, `orc.b`, `rev8`, `zext.h`, `min`, `minu`, `max`, `maxu`, and RV64 word forms such as `clzw`, `ctzw`, `cpopw`, `rolw`, `rorw`, and `roriw`
 - **Zbc** — carryless multiply operations in the supported subset
 - **Zbs** — single-bit operations such as `bclr`, `bext`, `binv`, `bset`, and their immediate forms (`bclri`, `bexti`, `binvi`, `bseti`)
 - **Zbkb / Zbkx** — scalar cryptographic bit operations such as `pack`, `packh`, `packw`, `xperm4`, and `xperm8`
-- **Zc** — Chapter 28 code-size reduction support, including `Zcb` byte/halfword loads and stores, extension and NOT instructions, `Zcmp` push/pop and return stack frames, and `Zcmt` register-pair move and jump-table forms
+- **Zc** — `Zca`, `Zcb`, `Zcd`, `Zcf`, `Zclsd`, `Zcmop`, `Zcmp`, and `Zcmt`
+  parsing and emission; `Zce` is represented as the applicable composition
 - **Zicond** — `czero.eqz` and `czero.nez`
-- **K crypto** — supported subset of cryptographic instructions including `pack`, `packh`, `packw`, `brev8`, `zip`, `unzip`, `aes64*`, and `sha*`/`sm3*` variants that are wired into the grammar
+- **K crypto** — RV32 and RV64 AES forms, SHA-256/SHA-512, SM3, SM4, and the
+  `Zbkb`/`Zbkc`/`Zbkx` scalar building blocks; `Zkr` and `Zkt` are treated as
+  CSR/timing properties rather than extra arithmetic opcodes
 - **F / D** — single- and double-precision floating-point instructions including loads/stores, arithmetic, comparisons, class, conversion, and fused multiply-add forms
-- **RVV (vector extension)** — project-supported setup, arithmetic, fixed-point, reduction, mask, permutation, slide/gather, and unit/strided/indexed/segmented load-store forms in the grammar
-- **CSR / privileged** — CSR access instructions (`csrrw`, `csrrs`, `csrrc`, `csrrwi`, `csrrsi`, `csrrci`) and privileged/system forms like `wfi`, `ecall`, `ebreak`, `eret`, `sfence.vm`, and related trap/interrupt helpers
+- **Q** — quad-precision loads/stores, arithmetic, conversions, comparisons,
+  classification, and fused operations
+- **Zfh / Zfhmin / Zfbfmin / Zfa** — half-precision and additional
+  floating-point operations, including bfloat16 conversions
+- **Atomics and memory/system additions** — `Zabha`, `Zacas`, `Zalasr`,
+  `Zawrs`, `Zilsd`, `Zicbom`, `Zicbop`, `Zicboz`, and the complete TSO fence
+  encoding exposed by `Ztso`
+- **Hints / CFI** — `Zihintpause`, `Zihintntl`, `Zimop`, `Zicfilp`, and
+  `Zicfiss`
+- **RVV / V** — setup, integer/fixed-point/floating-point arithmetic,
+  widening/narrowing, reductions, masks, permutation, gather/slide/compress,
+  cryptographic/vector adjunct forms, and unit/strided/indexed/segmented
+  load-store families. Memory spellings are pattern-generated rather than
+  enumerated in `instruction_register.csv`.
+- **CSR / privileged / hypervisor** — all six `Zicsr` instructions,
+  `Zifencei`, base trap/return helpers, Svinval, Smrnmi, Ssctr, and the H
+  hypervisor loads/stores/fences
 - **Pseudo-instructions** — expanded during the second-round assembler pass
+
+The 2026-12-27 workspace audit is recorded in
+`CLR/test_code_data/documents/riscv_missing_instructions/`. Counts and status
+must be read per source layer: `opcode.csv` is the scalar table,
+`instruction_register.csv` is metadata, and the vector and specialized emitters
+are additional implementation evidence. Recognizing an extension in
+`code_option/extension.rs` alone does not prove instruction implementation.
 
 ### Compact optimization
 
 The existing `r5asm::OPTIMIZE_TO_COMPACT_CODE` flag is opt-in and remains
 disabled by default. Set it before starting assembly, not concurrently with
 other builds. The pass checks RV32/RV64 operand legality and preserves byte
-offsets; missing Zc targets and relocation/symbolic control transfers are not
-silently substituted.
+offsets; unsupported compaction targets and relocation/symbolic control
+transfers are not silently substituted. The broader Zc parser/emitter is
+not synonymous with the compact optimizer's accepted substitution set.
 
 See the [coverage audit and human-review missing-entry list](doc/compact-optimization-audit.md)
 for the metadata contract, limitations and validation boundaries. The public
@@ -512,7 +549,10 @@ is ELF64-only, so RV32 encoding checks are not RV32 runtime acceptance.
   such as `.dword NaN` still resolve the label.
 - Floating-point pseudo helpers such as `pushf32` / `popf32` and `pushf64` / `popf64` are available.
 
-> Note: The project implements the subset needed by its toolchain and system-software use cases, rather than guaranteeing full coverage of every optional RISC-V extension variant.
+> Note: Source support is broad, but extension-option recognition is not the
+> same as complete runtime validation. In particular, `Sdext` still lacks
+> `dret`, and vector/privileged adjunct extensions that add no distinct scalar
+> mnemonic require extension-specific acceptance and metadata review.
 
 ---
 

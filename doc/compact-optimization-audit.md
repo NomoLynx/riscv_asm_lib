@@ -4,6 +4,18 @@ Tracks [NomoLynx/test_code_data#19](https://github.com/NomoLynx/test_code_data/i
 The inspected upstream baseline is `f2b6e8c9bc34e3a40d698095951fead77ac4c353`.
 Changes belong to this library, not the compiler snapshot in `test_code_data/tooling`.
 
+> **2026-12-27 status refresh:** this document remains a compact-optimizer
+> audit, not the current full ISA inventory. Historical counts below describe
+> the 2026-11-28 baseline. At the current audited source commit, the scalar
+> opcode table has 331 rows and instruction metadata has 620 rows; additional
+> specialized and vector emitters are not fully represented by either count.
+> The Zc targets formerly listed below as missing are now implemented in
+> `src/r5asm/zc_instructions.rs` and documented as implemented in the full
+> instruction audit. The current library regression run
+> (`cargo test --lib -- --test-threads=1`) completed with 196 passed and 0
+> failed on 2026-12-27; historical BF16 failure notes below describe the
+> original baseline rather than the current suite.
+
 Normative sources:
 
 - [C version 2.0, edition v20260120](https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html)
@@ -59,34 +71,36 @@ require D+C/Zcd. A target's legal operands and width must still be checked.
 The 23 FALSE values above become TRUE. FLH becomes FALSE: neither audited
 standard defines C.FLH. The four valid pre-existing TRUE values remain TRUE.
 
-## Missing entries: human review only
+## Zc targets formerly tracked as missing
 
-These are architectural gaps, not additions authorized by this repair.
-Existing base rows have their potential-equivalent flag corrected, but the
-optimizer must leave these unsupported forms uncompressed.
+The following architectural mnemonics are now present in the grammar,
+metadata, regression tests, and `src/r5asm/zc_instructions.rs`. Their
+implementation is separate from the optimizer contract: the optimizer must
+not select a conversion until its operand and safety rules are explicitly
+accepted.
 
-| Missing mnemonic | Missing CSV key | Base instruction / expansion | Requirements |
+| Implemented mnemonic | CSV/table key concept | Base instruction / expansion | Requirements |
 | --- | --- | --- | --- |
-| c.lbu | CLBU | LBU | Zcb, compact GPRs, byte offset 0..3 |
-| c.lh | CLH | LH | Zcb, compact GPRs, offset 0 or 2 |
-| c.lhu | CLHU | LHU | Zcb, compact GPRs, offset 0 or 2 |
-| c.sb | CSB | SB | Zcb, compact GPRs, byte offset 0..3 |
-| c.sh | CSH | SH | Zcb, compact GPRs, offset 0 or 2 |
-| c.zext.b | CZEXTB | ANDI rd,rd,255 | Zcb, compact GPR |
-| c.sext.b | CSEXTB | SEXTB | Zcb+Zbb, compact GPR |
-| c.zext.h | CZEXTH | ZEXTH | Zcb+Zbb, compact GPR |
-| c.sext.h | CSEXTH | SEXTH | Zcb+Zbb, compact GPR |
-| c.zext.w | CZEXTW | ADDUW rd,rd,x0 | RV64 Zcb+Zba, compact GPR |
-| c.mul | CMUL | MUL rd,rd,rs2 | Zcb+M/Zmmul, compact GPRs |
-| c.not | CNOT | XORI rd,rd,-1 | Zcb, compact GPR |
-| cm.push | CMPUSH | stack adjustment and register stores | Zcmp, register-list/stack contract |
-| cm.pop | CMPOP | register loads and stack adjustment | Zcmp, register-list/stack contract |
-| cm.popret | CMPOPRET | pop and return sequence | Zcmp, return/fault contract |
-| cm.popretz | CMPOPRETZ | pop, clear a0 and return | Zcmp, return/fault contract |
-| cm.mva01s | CMMVA01S | two saved-register-to-argument moves | Zcmp, saved-register mapping |
-| cm.mvsa01 | CMMVSA01 | two argument-to-saved-register moves | Zcmp, distinct destinations |
-| cm.jt | CMJT | table-based jump | Zcmt+Zicsr, configured executable JVT |
-| cm.jalt | CMJALT | table-based jump and link | Zcmt+Zicsr, configured executable JVT |
+| `c.lbu` | CLBU | LBU | Zcb, compact GPRs, byte offset 0..3 |
+| `c.lh` | CLH | LH | Zcb, compact GPRs, offset 0 or 2 |
+| `c.lhu` | CLHU | LHU | Zcb, compact GPRs, offset 0 or 2 |
+| `c.sb` | CSB | SB | Zcb, compact GPRs, byte offset 0..3 |
+| `c.sh` | CSH | SH | Zcb, compact GPRs, offset 0 or 2 |
+| `c.zext.b` | CZEXTB | ANDI rd,rd,255 | Zcb, compact GPR |
+| `c.sext.b` | CSEXTB | SEXTB | Zcb+Zbb, compact GPR |
+| `c.zext.h` | CZEXTH | ZEXTH | Zcb+Zbb, compact GPR |
+| `c.sext.h` | CSEXTH | SEXTH | Zcb+Zbb, compact GPR |
+| `c.zext.w` | CZEXTW | ADDUW rd,rd,x0 | RV64 Zcb+Zba, compact GPR |
+| `c.mul` | CMUL | MUL rd,rd,rs2 | Zcb+M/Zmmul, compact GPRs |
+| `c.not` | CNOT | XORI rd,rd,-1 | Zcb, compact GPR |
+| `cm.push` | CMPUSH | stack adjustment and register stores | Zcmp, register-list/stack contract |
+| `cm.pop` | CMPOP | register loads and stack adjustment | Zcmp, register-list/stack contract |
+| `cm.popret` | CMPOPRET | pop and return sequence | Zcmp, return/fault contract |
+| `cm.popretz` | CMPOPRETZ | pop, clear a0 and return | Zcmp, return/fault contract |
+| `cm.mva01s` | CMMVA01S | two saved-register-to-argument moves | Zcmp, saved-register mapping |
+| `cm.mvsa01` | CMMVSA01 | two argument-to-saved-register moves | Zcmp, distinct destinations |
+| `cm.jt` | CMJT | table-based jump | Zcmt+Zicsr, configured executable JVT |
+| `cm.jalt` | CMJALT | table-based jump and link | Zcmt+Zicsr, configured executable JVT |
 
 The eleven additional existing base flags are LBU, LH, LHU, SB, SH, SEXTB,
 SEXTH, ZEXTH, ADDUW, MUL and XORI. ANDI already has a C equivalent.
@@ -94,7 +108,9 @@ Zcmp/Zcmt are not single-instruction mnemonic substitutions and conflict with
 Zcd encodings. They require separately reviewed implementation and profiles.
 
 Legacy CLQ/CLQSP/CSQ/CSQSP and shift-by-64 rows are not a claim of current
-RV32/RV64 support. This audit does not add RV128, Zcmop or Zclsd support.
+RV128 implementation support. Current source separately implements the Zcmop
+and Zclsd instruction forms; the compact optimizer still has no RV128
+acceptance claim.
 
 ## Safety and scope
 
