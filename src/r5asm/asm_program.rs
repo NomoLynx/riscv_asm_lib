@@ -5,6 +5,7 @@ use parser_lib::common::pascal;
 use pest::iterators::Pair;
 
 use core_utils::traits::generate_code::GenerateCode;
+use crate::r5asm::code_option::extension::Ext;
 use crate::r5asm::code_option::option::CodeOption;
 use crate::r5asm::code_option::option_operation::OptionOperation;
 
@@ -141,6 +142,18 @@ impl AsmProgram {
                 Rule::weak_directive => leading_weak.push(Directive::from_pair(&p, config)?),
                 Rule::section => {
                     if let Some(section) = Section::from_pair(&p, config)? {
+                        let has_local_xtheadba = section.get_all_items().iter()
+                            .filter_map(|item| item.get_directive())
+                            .filter(|directive| directive.get_name() == &DirectiveName::Option)
+                            .any(|directive| directive.get_parameters().iter()
+                                .flat_map(|param| param.split(',').map(str::trim))
+                                .any(|token| matches!(token, "+xtheadba" | "-xtheadba")));
+                        if has_local_xtheadba {
+                            return Err(AsmError::GeneralError(
+                                (file!(), line!()).into(),
+                                "XTheadBa is a whole-file option; set it before the first section".into(),
+                            ));
+                        }
                         sections.push(section);
                     }
                 },
@@ -2536,13 +2549,42 @@ impl AsmProgram {
                 Ok([r].to_vec())
             }
             InstructionTypes::R => {
+                let xtheadba_funct7 = if op_code == OpCode::Thaddsl {
+                    if build_target != 8 || !code_option.contains_extension(Ext::Xtheadba) {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            "th.addsl requires RV64 and .option arch, +xtheadba".into(),
+                        ));
+                    }
+                    if [inc.r0_name.as_deref(), inc.r1_name.as_deref(), inc.r2_name.as_deref()]
+                        .into_iter()
+                        .any(|reg| !reg.is_some_and(Register::is_integer_register_name))
+                    {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            "th.addsl requires three integer registers".into(),
+                        ));
+                    }
+                    let shift = inc.imm_to_i64()?;
+                    if !(0..=3).contains(&shift) {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            format!("th.addsl shift immediate must be in [0,3], got {shift}"),
+                        ));
+                    }
+                    Some(format!("{shift:07b}"))
+                } else {
+                    None
+                };
                 let rd = inc.get_register_id_as_string(InstructionRegisterName::Rd, regs)?;
                 let r1 = inc.get_register_id_as_string(InstructionRegisterName::Rs1, regs)?;
                 let r2 = inc.get_register_id_as_string(InstructionRegisterName::Rs2, regs)?;
                 let funct3 = if let Some(n) = inc.get_option_value_str() { n } 
                                      else { op_code.get_funct3_str()? };
                 let funct7: String;
-                if matches!(
+                if let Some(bits) = xtheadba_funct7 {
+                    funct7 = bits;
+                } else if matches!(
                     inc.get_name().to_ascii_lowercase().as_str(),
                     "aes32esi" | "aes32esmi" | "aes32dsi" | "aes32dsmi" | "sm4ed" | "sm4ks"
                 ) {

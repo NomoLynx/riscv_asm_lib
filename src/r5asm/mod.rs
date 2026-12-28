@@ -387,6 +387,45 @@ sh3add.uw x1, x2, x3\n";
     }
 
     #[test]
+    fn xtheadba_pilot_encodes_all_shift_fields() {
+        set_test_cwd_for_r5asm_data();
+        let input = "\
+.option arch, +xtheadba
+.text
+th.addsl x28, x30, x29, 0
+th.addsl x28, x30, x29, 1
+th.addsl x28, x30, x29, 2
+th.addsl x28, x30, x29, 3
+";
+        let params = build_snippet_parameters::BuildSnippetParameters::default();
+        let bytes = assembler::build_asm_snippet(input, &params).expect("explicit RV64 XTheadBa");
+        assert_eq!(decode_u32_words(&bytes), [0x01df1e0b, 0x03df1e0b, 0x05df1e0b, 0x07df1e0b]);
+    }
+
+    #[test]
+    fn xtheadba_pilot_rejects_disabled_and_invalid_forms() {
+        set_test_cwd_for_r5asm_data();
+        let params = build_snippet_parameters::BuildSnippetParameters::default();
+        for (input, expected) in [
+            (".text\nth.addsl x28, x30, x29, 2\n", "requires"),
+            (".option arch, +xtheadba\n.option arch, -xtheadba\n.text\nth.addsl x28, x30, x29, 2\n", "requires"),
+            (".text\n.option arch, +xtheadba\nth.addsl x28, x30, x29, 2\n", "whole-file option"),
+            (".option arch, +xtheadba\n.text\nth.addsl x28, x30, x29, -1\n", "shift immediate must be in [0,3]"),
+            (".option arch, +xtheadba\n.text\nth.addsl x28, x30, x29, 4\n", "shift immediate must be in [0,3]"),
+            (".option arch, +xtheadba\n.text\nth.addsl fa0, x30, x29, 2\n", "requires three integer registers"),
+        ] {
+            let error = assembler::build_asm_snippet(input, &params).expect_err(input);
+            assert!(format!("{error:?}").contains(expected), "{input}: {error:?}");
+        }
+
+        let mut config = code_gen_config::CodeGenConfiguration::default();
+        config.set_build_target(4);
+        let input = ".option arch, +xtheadba\n.text\nth.addsl x28, x30, x29, 2\n";
+        let error = assembler::parse_asm(input, &mut config).err().expect("pilot is RV64-only");
+        assert!(format!("{error:?}").contains("configured XLEN"), "{error:?}");
+    }
+
+    #[test]
     fn test_zbs_instruction_parser_acceptance() {
         let cases = [
             "bclr x1, x2, x3",

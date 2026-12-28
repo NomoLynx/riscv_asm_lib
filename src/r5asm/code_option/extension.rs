@@ -90,6 +90,8 @@ define_exts! {
 
     // ---- debug / trace ----
     Sdext => "sdext", Sdtrig => "sdtrig",
+
+    Xtheadba => "xtheadba",
 }
 
 // ---------------------------------------------------------------------------
@@ -266,8 +268,10 @@ impl From<String> for Ext {
 
 impl Default for ExtSet {
     fn default() -> Self {
-        // default value contains all extensions enabled
-        ExtSet([!0; WORDS])
+        // Preserve legacy standard-extension defaults; vendor instructions require opt-in.
+        let mut set = ExtSet([!0; WORDS]);
+        set.remove(Ext::Xtheadba);
+        set
     }
 }
 

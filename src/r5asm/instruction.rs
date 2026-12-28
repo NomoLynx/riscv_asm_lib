@@ -1064,6 +1064,7 @@ impl Instruction {
                     | "sh2add.uw"
                     | "sh3add.uw"
                     | "slli.uw"
+                    | "th.addsl"
                     | "clzw"
                     | "ctzw"
                     | "cpopw"
@@ -1233,9 +1234,14 @@ impl Instruction {
                     [_, (Rule::registers, p), (Rule::registers, p1), (Rule::registers, p2), (Rule::integer, bs)] => {
                         let selector = pair_to_i64(bs)?;
                         if !(0..=3).contains(&selector) {
+                            let operand = if extention_type == BasicInstructionExtensions::RvXtheadbaInstructions {
+                                "shift immediate"
+                            } else {
+                                "byte selector"
+                            };
                             return Err(AsmError::GeneralError(
                                 (file!(), line!()).into(),
-                                format!("{inc_name} byte selector must be in [0,3], got {selector}"),
+                                format!("{inc_name} {operand} must be in [0,3], got {selector}"),
                             ));
                         }
                         let mut r = Self::new_r0_r1_r2(inc_name, inc_type, extention_type, p, p1, p2);
