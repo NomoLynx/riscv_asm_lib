@@ -251,7 +251,13 @@ PC-relative high/low pairs, calls/jumps/branches, and supported absolute data
 relocations. Unsupported inputs are errors, not source-bundle fallbacks.
 
 [The object linker](src/r5asm/object_linker.rs) applies relocations and reuses
-the native ELF writer for executables.
+the native ELF writer for executables. Static object links place initialized
+writable data before aligned BSS in a single writable load segment. BSS and
+its alignment padding are zero-filled by the loader rather than stored in
+the ELF. When referenced without an input definition, `__bss_start` is the
+first byte after initialized data, `_end` is the end of the writable image,
+and `__global_pointer$` is the writable base plus `0x800`. This fixed layout
+does not implement GNU linker scripts or global-pointer relaxation.
 [Static archives](src/r5asm/static_archive.rs) are deterministic standard `ar`
 files with a GNU/SysV symbol index and dependency-driven member extraction.
 [Dynamic linking](src/r5asm/shared_object.rs) emits PIC shared objects and
