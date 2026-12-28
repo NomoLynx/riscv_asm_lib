@@ -77,23 +77,45 @@ pub(crate) struct ObjectLayout {
     pub locations: Vec<Vec<(usize, u64)>>,
     pub bases: [u64; 3],
     alignments: [u64; 3],
+    zero_fill_size: u64,
+}
+
+enum BssPlacement {
+    FileBacked,
+    ZeroFillTail,
 }
 
 impl ObjectLayout {
     pub fn new(objects: &[NativeObject], prefix: &[u8], text_base: u64) -> Result<Self, String> {
+        Self::build(objects, prefix, text_base, BssPlacement::FileBacked)
+    }
+
+    fn build(
+        objects: &[NativeObject], prefix: &[u8], text_base: u64, bss_placement: BssPlacement,
+    ) -> Result<Self, String> {
         let mut layout = Self {
             groups: [prefix.to_vec(), Vec::new(), Vec::new()],
             locations: Vec::new(), bases: [0; 3], alignments: [16; 3],
+            zero_fill_size: 0,
         };
-        for object in objects {
-            let mut locations = Vec::new();
-            for section in &object.sections {
+        let mut bss_sections = Vec::new();
+        for (object_index, object) in objects.iter().enumerate() {
+            let mut locations = Vec::with_capacity(object.sections.len());
+            for (section_index, section) in object.sections.iter().enumerate() {
                 let group = match section.kind {
                     NativeSectionKind::Text => 0,
                     NativeSectionKind::ReadOnly => 1,
                     NativeSectionKind::Data | NativeSectionKind::Bss => 2,
                 };
                 layout.alignments[group] = layout.alignments[group].max(section.alignment);
+                if matches!(bss_placement, BssPlacement::ZeroFillTail) && section.kind == NativeSectionKind::Bss {
+                    if !section.data.is_empty() {
+                        return Err(format!("Object link: zero-fill section '{}' has file data", section.name));
+                    }
+                    locations.push((group, 0));
+                    bss_sections.push((object_index, section_index));
+                    continue;
+                }
                 let offset = align(layout.groups[group].len() as u64, section.alignment)?;
                 grow_zeroed(&mut layout.groups[group], offset)?;
                 let end = offset.checked_add(section.size).ok_or("Object link: section size overflow")?;
@@ -106,6 +128,15 @@ impl ObjectLayout {
             }
             layout.locations.push(locations);
         }
+        let data_size = layout.groups[2].len() as u64;
+        let mut memory_size = data_size;
+        for (object_index, section_index) in bss_sections {
+            let section = &objects[object_index].sections[section_index];
+            let offset = align(memory_size, section.alignment)?;
+            layout.locations[object_index][section_index].1 = offset;
+            memory_size = offset.checked_add(section.size).ok_or("Object link: BSS size overflow")?;
+        }
+        layout.zero_fill_size = memory_size - data_size;
         layout.place(text_base)?;
         Ok(layout)
     }
@@ -149,13 +180,28 @@ pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
         return Err("Object link: executable requires '_start' or 'main'".to_string());
     }
     let prefix = if has_start { Vec::new() } else { c_entry_stub() };
-    let mut layout = ObjectLayout::new(objects, &prefix, 0x11000)?;
+    let mut layout = ObjectLayout::build(objects, &prefix, 0x11000, BssPlacement::ZeroFillTail)?;
+    let data_base = layout.bases[2];
+    let bss_start = data_base.checked_add(layout.groups[2].len() as u64)
+        .ok_or("Object link: writable data address overflow")?;
+    let memory_end = bss_start.checked_add(layout.zero_fill_size)
+        .ok_or("Object link: BSS address overflow")?;
+    let global_pointer = data_base.checked_add(0x800)
+        .ok_or("Object link: global pointer address overflow")?;
     let symbol_address = |layout: &ObjectLayout, object_index: usize, symbol_index: usize| -> Result<u64, String> {
         let symbol = objects[object_index].symbols.get(symbol_index)
             .ok_or("Object link: relocation has an invalid symbol index")?;
         if !symbol.local {
             if let Some(&(definition_object, definition_symbol)) = globals.get(&symbol.name) {
                 return layout.local_address(objects, definition_object, definition_symbol);
+            }
+            if symbol.definition == NativeSymbolDefinition::Undefined {
+                match symbol.name.as_str() {
+                    "__bss_start" => return Ok(bss_start),
+                    "_end" => return Ok(memory_end),
+                    "__global_pointer$" => return Ok(global_pointer),
+                    _ => {}
+                }
             }
         }
         layout.local_address(objects, object_index, symbol_index)
@@ -176,6 +222,9 @@ pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
             let &(group, offset) = layout.locations[object_index].get(relocation.section)
                 .ok_or("Object link: relocation has an invalid section")?;
             let section = object.sections.get(relocation.section).ok_or("Object link: invalid input section")?;
+            if section.kind == NativeSectionKind::Bss {
+                return Err(format!("Object link: relocation writes zero-fill section '{}'", section.name));
+            }
             let width = relocation_width(relocation.kind)?;
             if relocation.offset.checked_add(width as u64).is_none_or(|end| end > section.size) {
                 return Err("Object link: relocation extends beyond its input section".to_string());
@@ -216,10 +265,12 @@ pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
     if !layout.groups[1].is_empty() {
         output.add_read_only_section(std::mem::take(&mut layout.groups[1]).into(), layout.bases[1]);
     }
-    if !layout.groups[2].is_empty() {
-        output.add_data_section(std::mem::take(&mut layout.groups[2]).into(), layout.bases[2]);
+    if memory_end != data_base {
+        output.add_data_section_with_memory_size(
+            std::mem::take(&mut layout.groups[2]).into(), data_base, memory_end - data_base,
+        );
     }
-    Ok(output.to_bytes())
+    output.try_to_bytes()
 }
 
 pub(crate) fn relocation_width(kind: object::elf::RelocationType) -> Result<usize, String> {
@@ -295,7 +346,7 @@ pub(crate) fn patch_relocation(bytes: &mut [u8], at: usize, relocation: &NativeR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use object::{Object, ObjectSegment};
+    use object::{Object, ObjectSegment, SegmentFlags};
     use crate::r5asm::assembler::parse_asm;
     use crate::r5asm::code_gen_config::CodeGenConfiguration;
     use crate::r5asm::object_file::{compile_relocatable, read_object};
@@ -315,6 +366,70 @@ mod tests {
         assert_eq!(&output[..4], b"\x7fELF");
         assert!(link_objects(&[entry]).unwrap_err().contains("unresolved symbol 'answer'"));
         assert!(link_objects(&[helper.clone(), helper]).unwrap_err().contains("multiple definitions of 'answer'"));
+    }
+
+    #[test]
+    fn static_object_link_puts_initialized_data_before_aligned_zero_fill() {
+        let first = assemble(
+            ".text\n_start:\n ret\n.bss\n.align 6\nfirst_bss:\n .space 17\n",
+            &["_start", "first_bss"],
+        );
+        let second = assemble(
+            ".data\n.align 3\n .dword 0x0123456789abcdef\n .dword first_bss\n .dword second_bss\n\
+             .bss\n.align 4\nsecond_bss:\n .space 4097\n",
+            &[],
+        );
+        let output = link_objects(&[first.clone(), second]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let mut writable = elf.segments().filter(|segment| {
+            matches!(segment.flags(), SegmentFlags::Elf { p_type, p_flags }
+                if p_type == object::elf::PT_LOAD && p_flags.contains(object::elf::PF_W))
+        });
+        let data = writable.next().unwrap();
+        assert!(writable.next().is_none());
+        assert_eq!(data.file_range().1, 24);
+        assert_eq!(data.size(), 96 + 4097);
+        assert_eq!(data.address() % 64, 0);
+        let words = [0x0123456789abcdef, data.address() + 64, data.address() + 96];
+        assert_eq!(data.data().unwrap(), words.map(u64::to_le_bytes).concat());
+
+        let output = link_objects(&[first]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let bss = elf.segments().last().unwrap();
+        assert_eq!(bss.file_range().1, 0);
+        assert_eq!(bss.size(), 17);
+    }
+
+    #[test]
+    fn static_object_link_provides_crt_symbols_unless_defined_by_an_input() {
+        let entry = assemble(
+            ".text\n_start:\n la gp, __global_pointer$\n ret\n.data\n.align 3\n \
+             .dword __bss_start\n .dword _end\n .word 1\n.bss\n.align 4\n .space 20\n",
+            &["_start"],
+        );
+        let read_boundaries = |inputs: &[NativeObject]| {
+            let output = link_objects(inputs).unwrap();
+            let elf = object::File::parse(output.as_slice()).unwrap();
+            let code = elf.segments().next().unwrap();
+            let instructions = code.data().unwrap();
+            let high = i32::from_le_bytes(instructions[..4].try_into().unwrap()) & !0xfff;
+            let low = i32::from_le_bytes(instructions[4..8].try_into().unwrap()) >> 20;
+            let gp = code.address().checked_add_signed(i64::from(high) + i64::from(low)).unwrap();
+            let data = elf.segments().last().unwrap();
+            let bytes = data.data().unwrap();
+            let bss_start = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+            let end = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+            (data.address(), [bss_start, end, gp])
+        };
+        let (base, values) = read_boundaries(std::slice::from_ref(&entry));
+        assert_eq!(values, [base + 20, base + 52, base + 0x800]);
+
+        let defined = assemble(
+            ".data\n.align 3\n__bss_start:\n .dword 1\n_end:\n .dword 2\n__global_pointer$:\n .dword 3\n",
+            &["__bss_start", "_end", "__global_pointer$"],
+        );
+        let (base, values) = read_boundaries(&[entry, defined]);
+        assert_eq!(values, [base + 24, base + 32, base + 40]);
     }
 
     #[test]
