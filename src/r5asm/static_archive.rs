@@ -87,23 +87,43 @@ pub fn read_archive(bytes: &[u8]) -> Result<Vec<(String, NativeObject)>, String>
 
 /// Extract only members needed by the objects already present at this link position.
 pub fn extract_archive(objects: &mut Vec<NativeObject>, bytes: &[u8]) -> Result<usize, String> {
-    let members = read_archive(bytes)?;
-    let definitions: Vec<HashSet<_>> = members.iter().map(|(_, object)| {
-        object.symbols.iter().filter(|symbol| !symbol.local
-            && symbol.definition != NativeSymbolDefinition::Undefined)
-            .map(|symbol| symbol.name.clone()).collect()
-    }).collect();
-    let mut selected = HashSet::new();
-    loop {
-        let unresolved = unresolved_globals(objects)?;
-        let next = definitions.iter().enumerate()
-            .find(|(index, defined)| !selected.contains(index) && !defined.is_disjoint(&unresolved))
-            .map(|(index, _)| index);
-        let Some(index) = next else { break; };
-        selected.insert(index);
-        objects.push(members[index].1.clone());
+    Ok(extract_archive_group(objects, &[bytes])?.len())
+}
+
+/// Rescan archives in input order until no more members are needed.
+/// Returns `(archive index, member name)` for each newly appended object, in link order.
+pub fn extract_archive_group(
+    objects: &mut Vec<NativeObject>,
+    archives: &[&[u8]],
+) -> Result<Vec<(usize, String)>, String> {
+    let mut remaining = Vec::new();
+    for bytes in archives {
+        let members = read_archive(bytes)?.into_iter().map(|(name, object)| {
+            let definitions: HashSet<_> = object.symbols.iter().filter(|symbol| !symbol.local
+                && symbol.definition != NativeSymbolDefinition::Undefined)
+                .map(|symbol| symbol.name.clone()).collect();
+            Some((name, object, definitions))
+        }).collect::<Vec<_>>();
+        remaining.push(members);
     }
-    Ok(selected.len())
+    let mut selected = Vec::new();
+    loop {
+        let before = selected.len();
+        for (archive, members) in remaining.iter_mut().enumerate() {
+            loop {
+                let unresolved = unresolved_globals(objects)?;
+                let next = members.iter_mut().find(|member| {
+                    member.as_ref().is_some_and(|(_, _, defined)| !defined.is_disjoint(&unresolved))
+                });
+                let Some((name, object, _)) = next.and_then(Option::take) else { break; };
+                objects.push(object);
+                selected.push((archive, name));
+            }
+        }
+        if selected.len() == before || archives.len() == 1 {
+            return Ok(selected);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -138,5 +158,21 @@ mod tests {
         link_objects(&objects).unwrap();
         assert!(!objects.iter().any(|object| object.symbols.iter().any(|symbol| symbol.name == "unused")));
         assert!(read_archive(&bytes[..bytes.len() - 10]).is_err());
+    }
+
+    #[test]
+    fn rescan_loads_back_references_once_and_ignores_weak_imports() {
+        let first = write_archive(&[
+            ("answer.o".into(), assemble(".text\nanswer:\n li a0, 42\n ret\n", "answer")),
+            ("optional.o".into(), assemble(".text\noptional:\n tail missing\n", "optional")),
+        ]).unwrap();
+        let second = write_archive(&[
+            ("provider.o".into(), assemble(".text\nprovider:\n tail answer\n", "provider")),
+        ]).unwrap();
+        let entry = assemble(".text\n.weak optional\n_start:\n la t0, optional\n tail provider\n", "_start");
+        let mut objects = vec![read_object(&entry).unwrap()];
+        let selected = extract_archive_group(&mut objects, &[&first, &second]).unwrap();
+        assert_eq!(selected, [(1, "provider.o".into()), (0, "answer.o".into())]);
+        link_objects(&objects).unwrap();
     }
 }
