@@ -7,45 +7,16 @@ pub mod elf_header;
 pub use elf_file::ElfFile;
 pub use elf_header::*;
 
-use std::fmt::Write;
-
 use core_utils::debug::*;
 
 /// Convert bytes to formatted hex string with 16 bytes per line
 pub fn bytes_to_hex(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(bytes.len() * 3);
-    for (i, chunk) in bytes.chunks(16).enumerate() {
-        if i > 0 {
-            hex.push('\n');
-        }
-        for byte in chunk {
-            write!(&mut hex, "{:02x} ", byte).unwrap();
-        }
-    }
-    hex.trim_end().to_string()
+    core_utils::hex::bytes_to_hex_lines(bytes, 16)
 }
 
 /// Convert hex string back to bytes
 pub fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, &'static str> {
-    let mut bytes = Vec::new();
-    let mut byte_str = String::new();
-    
-    for c in hex.chars() {
-        if c.is_ascii_hexdigit() {
-            byte_str.push(c);
-            if byte_str.len() == 2 {
-                bytes.push(u8::from_str_radix(&byte_str, 16)
-                    .map_err(|_| "Invalid hex digit")?);
-                byte_str.clear();
-            }
-        }
-    }
-    
-    if !byte_str.is_empty() {
-        Err("Odd number of hex digits")
-    } else {
-        Ok(bytes)
-    }
+    core_utils::hex::hex_to_bytes(hex)
 }
 
 // Alignment helper
