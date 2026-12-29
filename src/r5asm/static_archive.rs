@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::object_file::{read_object, NativeObject, NativeSymbolDefinition};
-use super::object_linker::unresolved_globals;
+use super::object_linker::{defined_globals, unresolved_globals};
 
 fn append_member(output: &mut Vec<u8>, name: &str, data: &[u8]) -> Result<(), String> {
     let header = format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, "100644", data.len());
@@ -85,9 +85,73 @@ pub fn read_archive(bytes: &[u8]) -> Result<Vec<(String, NativeObject)>, String>
     Ok(members)
 }
 
+pub struct ArchiveScan {
+    members: Vec<(String, NativeObject)>,
+    definitions: Vec<HashSet<String>>,
+    selected: HashSet<usize>,
+}
+
+pub struct ArchiveSelection {
+    pub member: String,
+    pub member_index: usize,
+    pub object_index: usize,
+    pub requested_symbols: Vec<String>,
+}
+
+impl ArchiveScan {
+    pub fn new(bytes: &[u8]) -> Result<Self, String> {
+        let members = read_archive(bytes)?;
+        let definitions = members.iter().map(|(_, object)| {
+            object.symbols.iter().filter(|symbol| !symbol.local
+                && symbol.definition != NativeSymbolDefinition::Undefined)
+                .map(|symbol| symbol.name.clone()).collect()
+        }).collect();
+        Ok(Self { members, definitions, selected: HashSet::new() })
+    }
+
+    /// Select members in archive order until this archive cannot supply another unresolved reference.
+    /// Reusing the scan in a group preserves the identity of previously extracted members.
+    pub fn extract(&mut self, objects: &mut Vec<NativeObject>) -> Result<Vec<ArchiveSelection>, String> {
+        let mut extracted = Vec::new();
+        loop {
+            let unresolved = unresolved_globals(objects)?;
+            let Some((index, definitions)) = self.definitions.iter().enumerate()
+                .find(|(index, defined)| !self.selected.contains(index) && !defined.is_disjoint(&unresolved))
+            else { break };
+            let (name, object) = &self.members[index];
+            let mut requested_symbols = definitions.intersection(&unresolved).cloned().collect::<Vec<_>>();
+            requested_symbols.sort();
+            extracted.push(ArchiveSelection {
+                member: name.clone(), member_index: index, object_index: objects.len(), requested_symbols,
+            });
+            self.selected.insert(index);
+            objects.push(object.clone());
+        }
+        Ok(extracted)
+    }
+}
+
+/// Resolve the prevailing definition of each symbol actually referenced by a relocation.
+pub fn referenced_global_providers(objects: &[NativeObject]) -> Result<Vec<(String, usize)>, String> {
+    let globals = defined_globals(objects)?;
+    let mut used = std::collections::BTreeSet::new();
+    for object in objects {
+        for relocation in &object.relocations {
+            let symbol = object.symbols.get(relocation.symbol)
+                .ok_or("Object link: relocation has an invalid symbol index")?;
+            if !symbol.local {
+                if let Some(&(index, _)) = globals.get(&symbol.name) {
+                    used.insert((symbol.name.clone(), index));
+                }
+            }
+        }
+    }
+    Ok(used.into_iter().collect())
+}
+
 /// Extract only members needed by the objects already present at this link position.
 pub fn extract_archive(objects: &mut Vec<NativeObject>, bytes: &[u8]) -> Result<usize, String> {
-    Ok(extract_archive_group(objects, &[bytes])?.len())
+    Ok(ArchiveScan::new(bytes)?.extract(objects)?.len())
 }
 
 /// Rescan archives in input order until no more members are needed.
@@ -96,29 +160,21 @@ pub fn extract_archive_group(
     objects: &mut Vec<NativeObject>,
     archives: &[&[u8]],
 ) -> Result<Vec<(usize, String)>, String> {
-    let mut remaining = Vec::new();
-    for bytes in archives {
-        let members = read_archive(bytes)?.into_iter().map(|(name, object)| {
-            let definitions: HashSet<_> = object.symbols.iter().filter(|symbol| !symbol.local
-                && symbol.definition != NativeSymbolDefinition::Undefined)
-                .map(|symbol| symbol.name.clone()).collect();
-            Some((name, object, definitions))
-        }).collect::<Vec<_>>();
-        remaining.push(members);
-    }
+    Ok(extract_archive_group_with_selections(objects, archives)?.into_iter()
+        .map(|(archive, selection)| (archive, selection.member)).collect())
+}
+
+/// Rescan a group and retain the member ordinal and resulting object identity.
+pub fn extract_archive_group_with_selections(
+    objects: &mut Vec<NativeObject>,
+    archives: &[&[u8]],
+) -> Result<Vec<(usize, ArchiveSelection)>, String> {
+    let mut scans = archives.iter().map(|bytes| ArchiveScan::new(bytes)).collect::<Result<Vec<_>, _>>()?;
     let mut selected = Vec::new();
     loop {
         let before = selected.len();
-        for (archive, members) in remaining.iter_mut().enumerate() {
-            loop {
-                let unresolved = unresolved_globals(objects)?;
-                let next = members.iter_mut().find(|member| {
-                    member.as_ref().is_some_and(|(_, _, defined)| !defined.is_disjoint(&unresolved))
-                });
-                let Some((name, object, _)) = next.and_then(Option::take) else { break; };
-                objects.push(object);
-                selected.push((archive, name));
-            }
+        for (archive, scan) in scans.iter_mut().enumerate() {
+            selected.extend(scan.extract(objects)?.into_iter().map(|selection| (archive, selection)));
         }
         if selected.len() == before || archives.len() == 1 {
             return Ok(selected);
