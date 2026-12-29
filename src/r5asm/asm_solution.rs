@@ -74,11 +74,7 @@ impl FileAction {
     }
 
     fn normalize_relative_path(path: &str) -> String {
-        let normalized = path.replace('\\', "/");
-        normalized
-            .strip_prefix("./")
-            .unwrap_or(&normalized)
-            .to_string()
+        core_utils::filesystem::normalize_source_path(path)
     }
 }
 
