@@ -21,6 +21,7 @@ pub enum NativeSectionKind {
     Data,
     Bss,
     LinkWarning,
+    InitArray,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +72,47 @@ pub struct NativeObject {
     pub symbols: Vec<NativeSymbol>,
     pub relocations: Vec<NativeRelocation>,
     pub flags: u32,
+}
+
+const INIT_ARRAY: &str = ".init_array";
+pub(crate) const INIT_ARRAY_STRIDE: u64 = 8;
+
+pub fn append_init_array(input: &mut NativeObject, functions: &[usize]) -> Result<(), String> {
+    if functions.is_empty() {
+        return Ok(());
+    }
+    if input.sections.iter().any(|section| section.name == INIT_ARRAY) {
+        return Err(object_error("object already contains an init array"));
+    }
+    for &index in functions {
+        let symbol = input.symbols.get(index).ok_or_else(|| object_error("invalid init array symbol"))?;
+        if !matches!(symbol.definition, NativeSymbolDefinition::Section(section, value)
+            if input.sections.get(section).is_some_and(|section| section.kind == NativeSectionKind::Text && value < section.size))
+        {
+            return Err(object_error(format!("Init array symbol '{}' is not defined in text", symbol.name)));
+        }
+    }
+    let section = input.sections.len();
+    let size = (functions.len() as u64).checked_mul(INIT_ARRAY_STRIDE)
+        .ok_or_else(|| object_error("init array size overflow"))?;
+    input.sections.push(NativeSection {
+        name: INIT_ARRAY.to_string(), kind: NativeSectionKind::InitArray, alignment: INIT_ARRAY_STRIDE,
+        data: vec![0; usize::try_from(size).map_err(object_error)?], size,
+    });
+    input.relocations.extend(functions.iter().enumerate().map(|(index, &symbol)| NativeRelocation {
+        section, offset: index as u64 * INIT_ARRAY_STRIDE, symbol,
+        kind: object::elf::R_RISCV_64, addend: 0,
+    }));
+    Ok(())
+}
+
+pub(crate) fn validate_init_array(section: &NativeSection) -> Result<(), String> {
+    if section.name != INIT_ARRAY || section.alignment != INIT_ARRAY_STRIDE
+        || section.size != section.data.len() as u64 || !section.size.is_multiple_of(INIT_ARRAY_STRIDE)
+    {
+        return Err(object_error("invalid RV64 init array layout"));
+    }
+    Ok(())
 }
 
 pub struct DataAddressRelocation {
@@ -414,6 +456,7 @@ pub fn write_object(input: &NativeObject) -> Result<Vec<u8>, String> {
         e_flags: object::elf::FileFlags(input.flags),
     };
     let mut sections = Vec::new();
+    let mut has_init_array = false;
     for section in &input.sections {
         if !section.alignment.is_power_of_two() {
             return Err(object_error("section alignment must be a nonzero power of two"));
@@ -421,11 +464,22 @@ pub fn write_object(input: &NativeObject) -> Result<Vec<u8>, String> {
         let kind = match section.kind {
             NativeSectionKind::Text => SectionKind::Text,
             NativeSectionKind::ReadOnly => SectionKind::ReadOnlyData,
-            NativeSectionKind::Data => SectionKind::Data,
+            NativeSectionKind::Data | NativeSectionKind::InitArray => SectionKind::Data,
             NativeSectionKind::Bss => SectionKind::UninitializedData,
             NativeSectionKind::LinkWarning => SectionKind::Other,
         };
         let index = output.add_section(Vec::new(), section.name.as_bytes().to_vec(), kind);
+        if section.kind == NativeSectionKind::InitArray {
+            validate_init_array(section)?;
+            if has_init_array {
+                return Err(object_error("duplicate init array"));
+            }
+            has_init_array = true;
+            output.section_mut(index).flags = object::SectionFlags::Elf {
+                sh_type: object::elf::SHT_INIT_ARRAY,
+                sh_flags: object::elf::SHF_ALLOC | object::elf::SHF_WRITE,
+            };
+        }
         if section.kind == NativeSectionKind::Bss {
             output.append_section_bss(index, section.size, section.alignment);
         } else {
@@ -465,7 +519,33 @@ pub fn write_object(input: &NativeObject) -> Result<Vec<u8>, String> {
             },
         ).map_err(object_error)?;
     }
-    output.write().map_err(object_error)
+    let mut bytes = output.write().map_err(object_error)?;
+    if has_init_array {
+        set_init_array_entry_size(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
+fn set_init_array_entry_size(bytes: &mut [u8]) -> Result<(), String> {
+    use object::read::elf::{ElfFile64, FileHeader};
+    use std::mem::{offset_of, size_of};
+
+    // The generic ELF writer does not expose sh_entsize for allocated arrays.
+    let start = {
+        let elf = ElfFile64::<object::LittleEndian>::parse(&*bytes).map_err(object_error)?;
+        let index = elf.section_by_name(INIT_ARRAY).ok_or_else(|| object_error("missing init array section"))?.index().0;
+        let header = elf.elf_header();
+        let table = usize::try_from(header.e_shoff(elf.endian())).map_err(object_error)?;
+        let stride = usize::from(header.e_shentsize(elf.endian()));
+        let entry_size_field = offset_of!(object::elf::SectionHeader64<object::LittleEndian>, sh_entsize);
+        index.checked_mul(stride).and_then(|offset| offset.checked_add(table))
+            .and_then(|offset| offset.checked_add(entry_size_field))
+            .ok_or_else(|| object_error("init array section header offset overflow"))?
+    };
+    let end = start.checked_add(size_of::<u64>()).ok_or_else(|| object_error("init array field offset overflow"))?;
+    let field = bytes.get_mut(start..end).ok_or_else(|| object_error("init array section header is out of bounds"))?;
+    field.copy_from_slice(&INIT_ARRAY_STRIDE.to_le_bytes());
+    Ok(())
 }
 
 pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
@@ -490,6 +570,13 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
                 return Err(object_error(format!("invalid non-allocated link warning section '{name}'")));
             }
             NativeSectionKind::LinkWarning
+        } else if name == INIT_ARRAY {
+            if !matches!(section.flags(), object::SectionFlags::Elf { sh_type, sh_flags }
+                if sh_type == object::elf::SHT_INIT_ARRAY && sh_flags == (object::elf::SHF_ALLOC | object::elf::SHF_WRITE))
+            {
+                return Err(object_error("invalid ELF init array type or flags"));
+            }
+            NativeSectionKind::InitArray
         } else { match section.kind() {
             SectionKind::Text => NativeSectionKind::Text,
             SectionKind::ReadOnlyData | SectionKind::ReadOnlyString => NativeSectionKind::ReadOnly,
@@ -510,11 +597,15 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
             return Err(object_error("invalid input section alignment"));
         }
         section_indices.insert(section.index(), result.sections.len());
-        result.sections.push(NativeSection {
+        let native = NativeSection {
             name: name.to_string(), kind,
             alignment: section.align(), data: section.data().map_err(object_error)?.to_vec(),
             size: section.size(),
-        });
+        };
+        if kind == NativeSectionKind::InitArray {
+            validate_init_array(&native)?;
+        }
+        result.sections.push(native);
     }
     let mut symbol_indices = HashMap::new();
     for symbol in input.symbols() {

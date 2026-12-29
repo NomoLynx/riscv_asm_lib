@@ -77,6 +77,7 @@ pub(crate) struct ObjectLayout {
     pub bases: [u64; 3],
     alignments: [u64; 3],
     zero_fill_size: u64,
+    init_array_offsets: Option<(u64, u64)>,
 }
 
 enum BssPlacement {
@@ -96,8 +97,10 @@ impl ObjectLayout {
             groups: [prefix.to_vec(), Vec::new(), Vec::new()],
             locations: Vec::new(), bases: [0; 3], alignments: [16; 3],
             zero_fill_size: 0,
+            init_array_offsets: None,
         };
         let mut bss_sections = Vec::new();
+        let mut init_arrays = Vec::new();
         for (object_index, object) in objects.iter().enumerate() {
             let mut locations = Vec::with_capacity(object.sections.len());
             for (section_index, section) in object.sections.iter().enumerate() {
@@ -105,6 +108,15 @@ impl ObjectLayout {
                     NativeSectionKind::Text => 0,
                     NativeSectionKind::ReadOnly => 1,
                     NativeSectionKind::Data | NativeSectionKind::Bss => 2,
+                    NativeSectionKind::InitArray => {
+                        if !matches!(bss_placement, BssPlacement::ZeroFillTail) {
+                            return Err("Object link: init arrays require the static executable layout".to_string());
+                        }
+                        super::object_file::validate_init_array(section)?;
+                        locations.push((2, 0));
+                        init_arrays.push((object_index, section_index));
+                        continue;
+                    }
                     NativeSectionKind::LinkWarning => {
                         if object.relocations.iter().any(|relocation| relocation.section == section_index) {
                             return Err(format!("Object link: link warning '{}' cannot contain relocations", section.name));
@@ -133,6 +145,19 @@ impl ObjectLayout {
                 locations.push((group, offset));
             }
             layout.locations.push(locations);
+        }
+        if !init_arrays.is_empty() {
+            let data = &mut layout.groups[2];
+            let begin = align(data.len() as u64, super::object_file::INIT_ARRAY_STRIDE)?;
+            grow_zeroed(data, begin)?;
+            for (object_index, section_index) in init_arrays {
+                let section = &objects[object_index].sections[section_index];
+                layout.locations[object_index][section_index].1 = data.len() as u64;
+                data.try_reserve(section.data.len())
+                    .map_err(|error| format!("Object link: cannot allocate init array: {error}"))?;
+                data.extend_from_slice(&section.data);
+            }
+            layout.init_array_offsets = Some((begin, data.len() as u64));
         }
         let data_size = layout.groups[2].len() as u64;
         let mut memory_size = data_size;
@@ -204,6 +229,20 @@ pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
     let prefix = if has_start { Vec::new() } else { c_entry_stub() };
     let mut layout = ObjectLayout::build(objects, &prefix, 0x11000, BssPlacement::ZeroFillTail)?;
     let data_base = layout.bases[2];
+    let init_array = if let Some((start, end)) = layout.init_array_offsets {
+        if !has_start {
+            return Err("Object link: init arrays require an explicit '_start' that invokes the constructors".to_string());
+        }
+        if globals.contains_key("__init_array_start") || globals.contains_key("__init_array_end") {
+            return Err("Object link: init arrays conflict with explicitly defined bounds".to_string());
+        }
+        Some((
+            data_base.checked_add(start).ok_or("Object link: init array start address overflow")?,
+            data_base.checked_add(end).ok_or("Object link: init array end address overflow")?,
+        ))
+    } else {
+        None
+    };
     let bss_start = data_base.checked_add(layout.groups[2].len() as u64)
         .ok_or("Object link: writable data address overflow")?;
     let memory_end = bss_start.checked_add(layout.zero_fill_size)
@@ -218,6 +257,13 @@ pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
                 return layout.local_address(objects, definition_object, definition_symbol);
             }
             if symbol.definition == NativeSymbolDefinition::Undefined {
+                if let Some((start, end)) = init_array {
+                    match symbol.name.as_str() {
+                        "__init_array_start" => return Ok(start),
+                        "__init_array_end" => return Ok(end),
+                        _ => {}
+                    }
+                }
                 match symbol.name.as_str() {
                     "__bss_start" => return Ok(bss_start),
                     "_end" => return Ok(memory_end),
@@ -388,6 +434,34 @@ mod tests {
         assert_eq!(&output[..4], b"\x7fELF");
         assert!(link_objects(&[entry]).unwrap_err().contains("unresolved symbol 'answer'"));
         assert!(link_objects(&[helper.clone(), helper]).unwrap_err().contains("multiple definitions of 'answer'"));
+    }
+
+    #[test]
+    fn static_object_link_merges_constructor_tables_after_regular_data() {
+        use crate::r5asm::object_file::{append_init_array, write_object};
+
+        let entry = assemble(
+            ".text\n_start:\n ret\n.data\n .dword __init_array_start, __init_array_end, first, second\n",
+            &["_start"],
+        );
+        let constructor = |name: &str| {
+            let mut object = assemble(&format!(".text\n{name}:\n ret\n"), &[name]);
+            let index = object.symbols.iter().position(|symbol| symbol.name == name).unwrap();
+            append_init_array(&mut object, &[index]).unwrap();
+            read_object(&write_object(&object).unwrap()).unwrap()
+        };
+        let output = link_objects(&[entry, constructor("first"), constructor("second")]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let data = elf.segments().find(|segment| {
+            matches!(segment.flags(), SegmentFlags::Elf { p_type, p_flags }
+                if p_type == object::elf::PT_LOAD && p_flags.contains(object::elf::PF_W))
+        }).unwrap();
+        let bytes = data.data().unwrap();
+        let words = bytes.chunks_exact(8).map(|word| u64::from_le_bytes(word.try_into().unwrap())).collect::<Vec<_>>();
+        assert_eq!(words.len(), 6);
+        assert_eq!(&words[..2], &[data.address() + 32, data.address() + 48]);
+        assert_eq!(&words[4..], &words[2..4]);
+        assert_ne!(words[4], words[5]);
     }
 
     #[test]
