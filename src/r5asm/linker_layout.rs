@@ -299,9 +299,9 @@ fn parse_records(source: &LayoutSource) -> Result<(Site, Vec<Record<'_>>), AsmEr
     for (index, raw) in source.input.split_inclusive('\n').enumerate() {
         let start = offset;
         offset += raw.len();
-        let line = raw.trim_end_matches(['\r', '\n']);
+        let line = core_utils::string::trim_line_endings(raw);
         let site = || Site { line: index + 1, start, end: start + line.len() };
-        let line = if index == 0 { line.strip_prefix('\u{feff}').unwrap_or(line) } else { line };
+        let line = if index == 0 { core_utils::string::strip_utf8_bom(line) } else { line };
         if let Some((marker, count, is_layout)) = active {
             if fence(line).is_some_and(|(m, n, info)| m == marker && n >= count && info.is_empty()) {
                 active = None;
