@@ -37,7 +37,7 @@ fn extract_string_literals(expression: &PestExpression) -> Vec<String> {
     for atom in expression.get_all_atoms() {
         match atom {
             PestAtom::String(_, _, value, _) => {
-                values.push(value.trim_matches('"').to_string());
+                values.push(core_utils::string::remove_prefix_suffix_double_quote(value));
             }
             PestAtom::Expression(_, _, nested, _) => {
                 values.extend(extract_string_literals(nested));

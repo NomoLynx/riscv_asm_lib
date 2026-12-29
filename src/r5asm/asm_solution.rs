@@ -33,15 +33,16 @@ impl FromStr for CompileFileAction {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match normalize_enum_lookup_key(s).to_lowercase().as_ref() {
-            "none" => Ok(CompileFileAction::None),
-            "treearray" => Ok(CompileFileAction::TreeArray),
-            "asi16" => Ok(CompileFileAction::AsData(CVSDataType::Int16)),
-            "asi32" => Ok(CompileFileAction::AsData(CVSDataType::Int32)),
-            "asf32" => Ok(CompileFileAction::AsData(CVSDataType::Float32)),
-            "asf64" => Ok(CompileFileAction::AsData(CVSDataType::Float64)),
-            _ => Err(()),
-        }
+        enum_from_normalized_lookup(s, |key| match key {
+            "none" => Some(CompileFileAction::None),
+            "treearray" => Some(CompileFileAction::TreeArray),
+            "asi16" => Some(CompileFileAction::AsData(CVSDataType::Int16)),
+            "asi32" => Some(CompileFileAction::AsData(CVSDataType::Int32)),
+            "asf32" => Some(CompileFileAction::AsData(CVSDataType::Float32)),
+            "asf64" => Some(CompileFileAction::AsData(CVSDataType::Float64)),
+            _ => None,
+        })
+        .ok_or(())
     }
 }
 
