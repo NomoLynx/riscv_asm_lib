@@ -1,4 +1,5 @@
 use core_utils::debug::*;
+use core_utils::hex::format_hex;
 use super::asm_error::AsmError;
 
 #[derive(Clone)]
@@ -97,8 +98,8 @@ impl MachineCodeData {
 impl std::fmt::Debug for MachineCodeData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::U32(n) => write!(f, "0x{:0>8X}", n),
-            Self::Bytes(n) => write!(f, "[{}]", n.iter().map(|x| format!("0x{x:0>2X}")).collect::<Vec<_>>().join(", ")),
+            Self::U32(n) => write!(f, "{}", format_hex(*n, 8, true)),
+            Self::Bytes(n) => write!(f, "[{}]", n.iter().map(|x| format_hex(*x, 2, true)).collect::<Vec<_>>().join(", ")),
             Self::Align(n) => write!(f, "Align({})", n),
         }
     }
