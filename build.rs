@@ -154,10 +154,10 @@ fn main() {
     let vector_inc_mmd = Path::new("src/r5asm/vector_incs/vector_inc.mmd");
     println!("cargo:rerun-if-changed={}", vector_inc_mmd.display());
 
-    let markdown = fs::read_to_string(macro_instruction_md)
+    let markdown = core_utils::filesystem::read_text_file(macro_instruction_md)
         .expect("failed to read macro_instruction.md");
     let macro_instruction_names = parse_macro_instruction_names(&markdown);
-    let pest_source = fs::read_to_string(r5asm_pest)
+    let pest_source = core_utils::filesystem::read_text_file(r5asm_pest)
         .expect("failed to read r5asm.pest");
 
     validate_markdown_instructions_are_defined(&macro_instruction_names, &pest_source);

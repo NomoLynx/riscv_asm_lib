@@ -402,7 +402,7 @@ pub(crate) fn io_error(operation: &str, path: &str, error: io::Error) -> AsmErro
 }
 
 pub(crate) fn read_source(path: &str) -> Result<String, AsmError> {
-    phase("load", || fs::read_to_string(path).map_err(|error| io_error("read source", path, error)))
+    phase("load", || core_utils::filesystem::read_text_file(path).map_err(|error| io_error("read source", path, error)))
 }
 
 pub(crate) fn artifact(name: &str, bytes: impl FnOnce() -> Vec<u8>) {
