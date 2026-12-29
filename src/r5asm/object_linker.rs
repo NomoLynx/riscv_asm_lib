@@ -6,10 +6,10 @@ use super::object_file::{
 };
 
 pub(crate) fn align(value: u64, alignment: u64) -> Result<u64, String> {
-    if !alignment.is_power_of_two() {
+    if alignment == 0 || !alignment.is_power_of_two() {
         return Err("Object link: alignment must be a nonzero power of two".to_string());
     }
-    value.checked_add(alignment - 1).map(|value| value & !(alignment - 1))
+    core_utils::number::align_up(value, alignment)
         .ok_or_else(|| "Object link: address overflow".to_string())
 }
 

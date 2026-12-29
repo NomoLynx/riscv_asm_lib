@@ -21,7 +21,7 @@ pub fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, &'static str> {
 
 // Alignment helper
 pub fn align_up(size: usize, alignment: usize) -> usize {
-    (size + alignment - 1) & !(alignment - 1)
+    core_utils::number::align_up_usize(size, alignment).unwrap_or(size)
 }
 
 /// Convert bytes to ASCII string, non-printable characters are replaced with '.'

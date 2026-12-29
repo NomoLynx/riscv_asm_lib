@@ -241,7 +241,7 @@ impl LinkerLayout {
 }
 
 pub(crate) fn align_up(value: u64, alignment: u64) -> Option<u64> {
-    value.checked_add(value.wrapping_neg() & (alignment - 1))
+    core_utils::number::align_up(value, alignment)
 }
 
 fn number(source: &LayoutSource, site: &Site, field: &str, value: &str) -> Result<u64, AsmError> {

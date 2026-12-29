@@ -91,12 +91,7 @@ fn push_string(table: &mut Vec<u8>, offsets: &mut HashMap<String, u32>, s: &str)
 }
 
 fn align_up(value: usize, align: usize) -> usize {
-    let rem = value % align;
-    if rem == 0 {
-        value
-    } else {
-        value + (align - rem)
-    }
+    core_utils::number::align_up_usize(value, align).unwrap_or(value)
 }
 
 /// Build and attach static ELF section headers (`.text`, `.data`, optional `.bss`/`.rodata`,
