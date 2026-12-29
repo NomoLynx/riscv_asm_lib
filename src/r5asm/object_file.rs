@@ -20,6 +20,7 @@ pub enum NativeSectionKind {
     ReadOnly,
     Data,
     Bss,
+    LinkWarning,
 }
 
 #[derive(Clone, Debug)]
@@ -422,6 +423,7 @@ pub fn write_object(input: &NativeObject) -> Result<Vec<u8>, String> {
             NativeSectionKind::ReadOnly => SectionKind::ReadOnlyData,
             NativeSectionKind::Data => SectionKind::Data,
             NativeSectionKind::Bss => SectionKind::UninitializedData,
+            NativeSectionKind::LinkWarning => SectionKind::Other,
         };
         let index = output.add_section(Vec::new(), section.name.as_bytes().to_vec(), kind);
         if section.kind == NativeSectionKind::Bss {
@@ -480,7 +482,15 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
     let mut result = NativeObject { sections: Vec::new(), symbols: Vec::new(), relocations: Vec::new(), flags };
     let mut section_indices = HashMap::new();
     for section in input.sections() {
-        let kind = match section.kind() {
+        let name = section.name().map_err(object_error)?;
+        let kind = if let Some(symbol) = name.strip_prefix(".gnu.warning.") {
+            if symbol.is_empty() || matches!(section.flags(), object::SectionFlags::Elf { sh_flags, .. }
+                if sh_flags.0 & object::elf::SHF_ALLOC.0 != 0)
+            {
+                return Err(object_error(format!("invalid non-allocated link warning section '{name}'")));
+            }
+            NativeSectionKind::LinkWarning
+        } else { match section.kind() {
             SectionKind::Text => NativeSectionKind::Text,
             SectionKind::ReadOnlyData | SectionKind::ReadOnlyString => NativeSectionKind::ReadOnly,
             SectionKind::Data => NativeSectionKind::Data,
@@ -491,17 +501,17 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
                 if matches!(section.flags(), object::SectionFlags::Elf { sh_flags, .. }
                     if sh_flags.0 & object::elf::SHF_ALLOC.0 != 0)
                 {
-                    return Err(object_error(format!("unsupported allocated section '{}'", section.name().map_err(object_error)?)));
+                    return Err(object_error(format!("unsupported allocated section '{name}'")));
                 }
                 continue;
             }
-        };
+        }};
         if !section.align().is_power_of_two() {
             return Err(object_error("invalid input section alignment"));
         }
         section_indices.insert(section.index(), result.sections.len());
         result.sections.push(NativeSection {
-            name: section.name().map_err(object_error)?.to_string(), kind,
+            name: name.to_string(), kind,
             alignment: section.align(), data: section.data().map_err(object_error)?.to_vec(),
             size: section.size(),
         });

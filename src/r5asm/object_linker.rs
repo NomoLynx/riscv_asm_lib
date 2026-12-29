@@ -105,6 +105,13 @@ impl ObjectLayout {
                     NativeSectionKind::Text => 0,
                     NativeSectionKind::ReadOnly => 1,
                     NativeSectionKind::Data | NativeSectionKind::Bss => 2,
+                    NativeSectionKind::LinkWarning => {
+                        if object.relocations.iter().any(|relocation| relocation.section == section_index) {
+                            return Err(format!("Object link: link warning '{}' cannot contain relocations", section.name));
+                        }
+                        locations.push((1, 0));
+                        continue;
+                    }
                 };
                 layout.alignments[group] = layout.alignments[group].max(section.alignment);
                 if matches!(bss_placement, BssPlacement::ZeroFillTail) && section.kind == NativeSectionKind::Bss {
@@ -157,6 +164,9 @@ impl ObjectLayout {
             NativeSymbolDefinition::Section(section, value) => {
                 let &(group, offset) = self.locations[object].get(section)
                     .ok_or("Object link: symbol has an invalid section")?;
+                if objects[object].sections[section].kind == NativeSectionKind::LinkWarning {
+                    return Err(format!("Object link: no load address for link warning symbol '{}'", symbol.name));
+                }
                 if value > objects[object].sections[section].size {
                     return Err(format!("Object link: symbol '{}' exceeds its section", symbol.name));
                 }
@@ -173,6 +183,19 @@ impl ObjectLayout {
 pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
     if objects.is_empty() { return Err("Object link: no input objects".to_string()); }
     let globals = defined_globals(objects)?;
+    if objects.iter().any(|object| object.sections.iter().any(|section| section.kind == NativeSectionKind::LinkWarning)) {
+        for (symbol, provider) in super::static_archive::referenced_global_providers(objects)? {
+            let section_name = format!(".gnu.warning.{symbol}");
+            for section in &objects[provider].sections {
+                if section.kind == NativeSectionKind::LinkWarning && section.name == section_name {
+                    let text = section.data.strip_suffix(&[0]).and_then(|bytes| std::str::from_utf8(bytes).ok())
+                        .filter(|text| !text.is_empty() && !text.contains('\0'))
+                        .ok_or_else(|| format!("Object link: invalid warning text for '{symbol}'"))?;
+                    core_utils::debug::warn_string(format!("Object link: {symbol}: {text}"));
+                }
+            }
+        }
+    }
     let has_start = globals.contains_key("_start");
     let main = globals.get("main").copied();
     if !has_start && main.is_none() {
