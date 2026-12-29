@@ -273,8 +273,12 @@ Static links with explicit `_start` merge RV64 default-priority `.init_array`
 entries in selected object and entry order and resolve `__init_array_start`
 and `__init_array_end` to that table. Startup code must invoke the entries.
 Priority-suffixed arrays and dynamic initialization are not supported.
+Non-allocated `.gnu.warning.<symbol>` data is preserved in objects and
+reported for referenced winning static definitions, not loaded by the guest.
 [Static archives](src/r5asm/static_archive.rs) are deterministic standard `ar`
 files with a GNU/SysV symbol index and dependency-driven member extraction.
+The rescan API can also report each selected member's ordinal and the symbols
+that caused its extraction.
 [Dynamic linking](src/r5asm/shared_object.rs) emits PIC shared objects and
 separate dynamic executables with eager GOT/PLT binding, public function/data
 symbols, SONAME/NEEDED metadata, and standard loader relocations. Static/private
