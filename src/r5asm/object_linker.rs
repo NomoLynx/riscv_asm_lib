@@ -21,7 +21,8 @@ pub(crate) fn grow_zeroed(bytes: &mut Vec<u8>, size: u64) -> Result<(), String> 
     Ok(())
 }
 
-pub(crate) fn defined_globals(objects: &[NativeObject]) -> Result<BTreeMap<String, (usize, usize)>, String> {
+/// Resolve global definitions to the winning `(object index, symbol index)`.
+pub fn defined_globals(objects: &[NativeObject]) -> Result<BTreeMap<String, (usize, usize)>, String> {
     let mut globals: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for (object_index, object) in objects.iter().enumerate() {
         for (symbol_index, symbol) in object.symbols.iter().enumerate() {

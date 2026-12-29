@@ -73,6 +73,13 @@ reference to zero. References to a weak definition in the same object remain
 relocatable. Use the relocatable object path for `.weak`; direct ELF assembly
 does not support it.
 
+`static_archive::extract_archive` resolves one archive at its position on the
+link line. Use `extract_archive_group` to rescan an ordered group to a fixed
+point when archives depend on each other. It returns the originating archive
+index and member name for each appended object. Neither operation pulls a
+member solely for an undefined weak reference. `object_linker::defined_globals`
+reports the same winning definitions used by the linker.
+
 Floating-point conversions accept the legal rounding options `rne`, `rtz`,
 `rdn`, `rup`, `rmm` and `dyn`. Atomic/vector options such as `aq`, `aqrel`,
 `rel` and `v0.t` are not rounding modes and are rejected on conversions rather
