@@ -269,8 +269,16 @@ the ELF. When referenced without an input definition, `__bss_start` is the
 first byte after initialized data, `_end` is the end of the writable image,
 and `__global_pointer$` is the writable base plus `0x800`. This fixed layout
 does not implement GNU linker scripts or global-pointer relaxation.
+Static links with explicit `_start` merge RV64 default-priority `.init_array`
+entries in selected object and entry order and resolve `__init_array_start`
+and `__init_array_end` to that table. Startup code must invoke the entries.
+Priority-suffixed arrays and dynamic initialization are not supported.
+Non-allocated `.gnu.warning.<symbol>` data is preserved in objects and
+reported for referenced winning static definitions, not loaded by the guest.
 [Static archives](src/r5asm/static_archive.rs) are deterministic standard `ar`
 files with a GNU/SysV symbol index and dependency-driven member extraction.
+The rescan API can also report each selected member's ordinal and the symbols
+that caused its extraction.
 [Dynamic linking](src/r5asm/shared_object.rs) emits PIC shared objects and
 separate dynamic executables with eager GOT/PLT binding, public function/data
 symbols, SONAME/NEEDED metadata, and standard loader relocations. Static/private
@@ -554,6 +562,8 @@ is ELF64-only, so RV32 encoding checks are not RV32 runtime acceptance.
 - `.float` and `.double` directives emit floating-point literals even when a
   label has the same spelling (for example, `NaN`). Integer address operands
   such as `.dword NaN` still resolve the label.
+- Signed infinities such as `inf` and `-inf` retain their IEEE-754 representation.
+  Invalid floating operands produce an assembly diagnostic.
 - Floating-point pseudo helpers such as `pushf32` / `popf32` and `pushf64` / `popf64` are available.
 
 > Note: Source support is broad, but extension-option recognition is not the

@@ -1,7 +1,8 @@
-use pest::iterators::Pair;
+use pest::{iterators::Pair, Parser};
 use core_utils::string::*;
 use core_utils::number::*;
 use parser_lib::expr_lang::*;
+use parser_lib::expr_lang::expression_lang_pest::Rule as ExpressionRule;
 use parser_lib::string_format::formatted_string::FormattedString;
 
 use super::asm_error::AsmError;
@@ -192,15 +193,36 @@ impl Directive {
     }
 
     pub fn compute_expr_as_float(expr_str:&String) -> String {
-        let y = expr_to_clrobj(expr_str, None).unwrap();
-        let yy = y.conv_f32().unwrap().f32().unwrap();
-        format!("{yy}")
+        Self::floating_operand(expr_str, true).unwrap()
     }
 
     pub fn compute_expr_as_double(expr_str:&String) -> String {
-        let y = expr_to_clrobj(expr_str, None).unwrap();
-        let yy = y.conv_f64().unwrap().f64().unwrap();
-        format!("{yy}")
+        Self::floating_operand(expr_str, false).unwrap()
+    }
+
+    fn floating_operand(expr: &str, single: bool) -> Result<String, AsmError> {
+        let expr = expr.trim();
+        let literal = if single {
+            expr.parse::<f32>().ok().map(|value| value.to_string())
+        } else {
+            expr.parse::<f64>().ok().map(|value| value.to_string())
+        };
+        if let Some(literal) = literal {
+            return Ok(literal);
+        }
+        let invalid = |error: &dyn std::fmt::Debug| {
+            AsmError::ConversionFailed((file!(), line!()).into(), format!("invalid floating operand '{expr}': {error:?}"))
+        };
+        let expression = BasicTypeParser::parse(ExpressionRule::expr, expr)
+            .map_err(|error| invalid(&error))?.next().and_then(|pair| pair.into_inner().next())
+            .ok_or_else(|| invalid(&"missing expression"))?;
+        let value = compute_tenary_expression(&create_pratt(), expression, None)
+            .map_err(|error| invalid(&error))?;
+        if single {
+            value.conv_f32().and_then(|value| value.f32()).map(|value| value.to_string())
+        } else {
+            value.conv_f64().and_then(|value| value.f64()).map(|value| value.to_string())
+        }.map_err(|error| invalid(&error))
     }
 
     /// get size directive like .size label, size (for example: .size   add2, .-add2)
@@ -305,30 +327,10 @@ impl Directive {
                     })
                     .collect::<Vec<_>>()
             }
-            DirectiveName::Float => 
+            DirectiveName::Float | DirectiveName::Double =>
                 inner.skip(1)
-                    .map(|x| {
-                        let expr_str = x.as_str().to_string();
-                        if x.as_rule() == Rule::expression {
-                            Self::compute_expr_as_float(&expr_str)
-                        }
-                        else {
-                            expr_str
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-            DirectiveName::Double => 
-                inner.skip(1)
-                    .map(|x| {
-                        let expr_str = x.as_str().to_string();
-                        if x.as_rule() == Rule::expression {
-                            Self::compute_expr_as_double(&expr_str)
-                        }
-                        else {
-                            expr_str
-                        }
-                    })
-                    .collect::<Vec<_>>(),
+                    .map(|operand| Self::floating_operand(operand.as_str(), inc_name == DirectiveName::Float))
+                    .collect::<Result<Vec<_>, AsmError>>()?,
             DirectiveName::Align => {
                 inner.skip(1)
                     .map(|x| {
