@@ -1,6 +1,7 @@
 use core_utils::debug::*;
 use parser_lib::markdown_lang::*;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 fn md_table_to_string_row_table(file_name: &str) -> Result<StringValueTable, parser_lib::common::ParsingError> {
     let md_file = load_md_file(file_name)?;
@@ -97,6 +98,22 @@ impl<'a> IntoIterator for &'a ExternalFunctionVersions {
 
 impl Default for ExternalFunctionVersions {
     fn default() -> Self {
+        // Every default CodeGenConfiguration needs this table, so keep the first
+        // successful load instead of reading and parsing the file again.
+        static LOADED: OnceLock<ExternalFunctionVersions> = OnceLock::new();
+        if let Some(versions) = LOADED.get() {
+            return versions.clone();
+        }
+        let versions = Self::load_default();
+        if !versions.values.is_empty() {
+            let _ = LOADED.set(versions.clone());
+        }
+        versions
+    }
+}
+
+impl ExternalFunctionVersions {
+    fn load_default() -> Self {
         let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join("r5asm")

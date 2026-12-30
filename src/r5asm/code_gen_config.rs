@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use core_utils::filesystem::relative_to_str_option;
 use crate::r5asm::asm_solution::FileAction;
 
@@ -87,8 +89,13 @@ impl Default for CodeGenConfiguration {
     /// replace_pseudo_code is true
     /// generate_bin_and_code is false
     fn default() -> Self {
-        let macro_instrution_md_content = include_str!("macro_instruction/macro_instruction.md");
-        let marco_instruction_archive = macro_instruction::parse_macro_instructions(macro_instrution_md_content).unwrap_or_default();
+        // Parsed once per process: every instruction of every macro expansion builds a
+        // default configuration, so re-parsing the table here made macro-heavy input slow.
+        static MACRO_ARCHIVE: OnceLock<MacroInstructionHashMap> = OnceLock::new();
+        let marco_instruction_archive = MACRO_ARCHIVE.get_or_init(|| {
+            let macro_instrution_md_content = include_str!("macro_instruction/macro_instruction.md");
+            macro_instruction::parse_macro_instructions(macro_instrution_md_content).unwrap_or_default()
+        }).clone();
         let mut r = Self { 
             replace_pseudo_code: true, 
             generate_bin_and_code : false, 
@@ -104,5 +111,18 @@ impl Default for CodeGenConfiguration {
         r.reset_replace_pseudo_code();
         r.reset_generate_bin_and_code();
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_macro_tables_are_independent_copies() {
+        let mut first = CodeGenConfiguration::default();
+        assert!(first.get_marco_instruction_archive_mut().0.remove("push64").is_some());
+        let mut second = CodeGenConfiguration::default();
+        assert!(second.get_marco_instruction_archive_mut().0.contains_key("push64"));
     }
 }
