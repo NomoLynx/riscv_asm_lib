@@ -477,7 +477,7 @@ pub fn build_asm_with_report(
 fn build_asm_inner(file_path:&str, output_file_name:&str, config:&mut CodeGenConfiguration) -> Result<(), AsmError> {
     diagnostics::metadata(config, Some(output_file_name));
     run_stage("asm.build", || {
-        let mut ast = load_asm_source_inner(file_path, Some(output_file_name), config)?;
+        let (mut ast, _) = load_asm_source_inner(file_path, Some(output_file_name), config)?;
         build_asm_program(&mut ast, output_file_name, config)
     })
         .map_err(|error| error.with_context(format!(
@@ -503,10 +503,16 @@ pub fn build_asm_program(ast: &mut AsmProgram, output_file_name: &str, config: &
 
 /// Load a source and its real companion files without assigning final addresses.
 pub fn load_asm_source(file_path: &str, config: &mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
-    load_asm_source_inner(file_path, None, config)
+    load_asm_source_inner(file_path, None, config).map(|(program, _)| program)
 }
 
-fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config: &mut CodeGenConfiguration) -> Result<AsmProgram, AsmError> {
+/// Return the authored assembly followed by raw companion expansions, before
+/// pseudo-instructions lose their original spelling or relocation metadata.
+pub fn load_asm_source_text(file_path: &str, config: &mut CodeGenConfiguration) -> Result<String, AsmError> {
+    diagnostics::legacy(|| load_asm_source_inner(file_path, None, config).map(|(_, text)| text))
+}
+
+fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config: &mut CodeGenConfiguration) -> Result<(AsmProgram, String), AsmError> {
     diagnostics::metadata(config, output_file_name);
     let source = run_stage("asm.read", || {
         diagnostics::phase("load", || {
@@ -515,7 +521,7 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
         })
     })?;
     let (data_file, data_folder_exists) = companion_state(file_path)?;
-    let ast = if data_file.is_some() || data_folder_exists {
+    let (ast, text) = if data_file.is_some() || data_folder_exists {
         let mut input = source.clone();
         let mut part0 = diagnostics::with_source(file_path, &source, None, || parse_asm(&source, config))?;
 
@@ -594,15 +600,16 @@ fn load_asm_source_inner(file_path: &str, output_file_name: Option<&str>, config
             })?;
         }
 
-        diagnostics::artifact("expanded.s", || input.into_bytes());
+            diagnostics::artifact("expanded.s", || input.as_bytes().to_vec());
 
-        part0
+            (part0, input)
     }
     else {
-            diagnostics::with_source(file_path, &source, None, || parse_asm(&source, config))?
+            let program = diagnostics::with_source(file_path, &source, None, || parse_asm(&source, config))?;
+            (program, source)
     };
 
-    Ok(ast)
+    Ok((ast, text))
 }
 
 /// build asm snippet from input string, it will parse the input and generate binary code
@@ -654,6 +661,25 @@ use super::*;
         let summary = session.finish(outcome).unwrap();
         assert_eq!(summary.errors, 0, "the owning frontend publishes diagnostics");
         std::fs::read_to_string(summary.report_directory.unwrap().join("events.jsonl")).unwrap()
+    }
+
+    #[test]
+    fn expanded_source_preserves_companion_pseudo_instructions() {
+        let directory = ReportingDirectory::new("expanded-source");
+        let input = directory.0.join("states.s");
+        let companions = input.with_extension("data");
+        let authored = ".text\nprocess_STATE_Load:\nret\nprocess_STATE_Pass:\nret\n";
+        std::fs::write(&input, authored).unwrap();
+        std::fs::create_dir(&companions).unwrap();
+        std::fs::write(
+            companions.join("states.mermaid"),
+            "stateDiagram-v2\n    Load --> Pass: loaded\n",
+        ).unwrap();
+
+        let text = load_asm_source_text(input.to_str().unwrap(), &mut CodeGenConfiguration::default()).unwrap();
+        assert!(text.starts_with(authored));
+        assert!(text.contains("la   t1, state_table"));
+        assert!(!text.contains("%pcrel_lo_la"));
     }
 
     #[test]
