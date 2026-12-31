@@ -217,6 +217,7 @@ pub struct Instruction {
     pub(super) zc_target_bytes: Option<u8>,
     pub(crate) symbolic_branch_target: Option<String>,
     pub(crate) far_jump_scratch: Option<String>,
+    pub(crate) relaxation_enabled: bool,
 
     pub (super) is_generate : bool,
     external_symbol : ExternalSymbol,
@@ -2005,6 +2006,7 @@ impl Instruction {
                                             let (inc_name, inc_type) = Self::get_inc_and_inc_type("jal")?;
                                             let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
                                             r.r0_name = Some("ra".to_string());
+                                            r.far_jump_scratch = Some("ra".to_string());
                                             r.set_imm_from_pair(p);
                                             Ok([r].to_vec())
                                         }
@@ -2024,6 +2026,7 @@ impl Instruction {
                                             let (inc_name, inc_type) = Self::get_inc_and_inc_type("jal")?;
                                             let mut r = Self::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
                                             r.r0_name = Some("x0".to_string());
+                                            r.far_jump_scratch = Some("x6".to_string());
                                             r.set_imm_from_pair(p);
                                             Ok([r].to_vec())
                                         }
@@ -2299,7 +2302,7 @@ impl Instruction {
         (-1_048_576..=1_048_574).contains(&imm) && (imm & 1) == 0
     }
 
-    fn expand_far_literal_jump(rd_reg: &str, base_reg: &str, imm_value: i64, mnemonic: &str) -> Result<Vec<Self>, AsmError> {
+    pub(crate) fn expand_far_literal_jump(rd_reg: &str, base_reg: &str, imm_value: i64, mnemonic: &str) -> Result<Vec<Self>, AsmError> {
         if (imm_value & 1) != 0 || !(-0x8000_0800..=0x7fff_f7fe).contains(&imm_value) {
             return Err(AsmError::GeneralError(
                 (file!(), line!()).into(),
@@ -2435,6 +2438,7 @@ impl Instruction {
             zc_target_bytes: None,
             symbolic_branch_target: None,
             far_jump_scratch: None,
+            relaxation_enabled: true,
             is_generate : true,
             external_symbol : String::new(),
         }

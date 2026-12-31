@@ -4,9 +4,18 @@ use super::{
 };
 
 fn try_assemble_words(source: &str, target_bytes: u8) -> Result<Vec<u32>, String> {
+    let elf = try_assemble_elf(source, target_bytes, false)?;
+    Ok(executable_text(&elf)
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect())
+}
+
+fn try_assemble_elf(source: &str, target_bytes: u8, compact: bool) -> Result<Vec<u8>, String> {
     let mut config = CodeGenConfiguration::default();
     config.set_build_target(target_bytes);
     config.get_linker_config_mut().set_xlen(target_bytes * 8);
+    config.set_optimize_to_compact_code(compact);
     let full = if source.contains(".text") {
         source.to_string()
     } else {
@@ -15,22 +24,193 @@ fn try_assemble_words(source: &str, target_bytes: u8) -> Result<Vec<u32>, String
     let mut program = parse_asm(&full, &mut config).map_err(|e| format!("{e:?}"))?;
     program.second_round(&mut config).map_err(|e| format!("{e:?}"))?;
     program.third_round().map_err(|e| format!("{e:?}"))?;
-    let elf = program.generate_binary(&mut config).map_err(|e| format!("{e:?}"))?;
-    let text = if elf[4] == 2 {
+    program.generate_binary(&mut config).map_err(|e| format!("{e:?}"))
+}
+
+fn executable_text(elf: &[u8]) -> &[u8] {
+    if elf[4] == 2 {
         let phoff = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
-        let off = u64::from_le_bytes(elf[phoff + 8..phoff + 16].try_into().unwrap()) as usize;
-        let sz = u64::from_le_bytes(elf[phoff + 32..phoff + 40].try_into().unwrap()) as usize;
-        &elf[off..off + sz]
+        let count = u16::from_le_bytes(elf[56..58].try_into().unwrap()) as usize;
+        for header in elf[phoff..phoff + count * 56].chunks_exact(56) {
+            let kind = u32::from_le_bytes(header[..4].try_into().unwrap());
+            let flags = u32::from_le_bytes(header[4..8].try_into().unwrap());
+            if kind == 1 && flags & 1 != 0 {
+                let off = u64::from_le_bytes(header[8..16].try_into().unwrap()) as usize;
+                let size = u64::from_le_bytes(header[32..40].try_into().unwrap()) as usize;
+                return &elf[off..off + size];
+            }
+        }
     } else {
         let phoff = u32::from_le_bytes(elf[28..32].try_into().unwrap()) as usize;
         let off = u32::from_le_bytes(elf[phoff + 4..phoff + 8].try_into().unwrap()) as usize;
         let sz = u32::from_le_bytes(elf[phoff + 16..phoff + 20].try_into().unwrap()) as usize;
-        &elf[off..off + sz]
-    };
-    Ok(text
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        .collect())
+        return &elf[off..off + sz];
+    }
+    panic!("ELF has no executable segment");
+}
+
+fn elf64_section<'a>(elf: &'a [u8], name: &str) -> (u64, &'a [u8]) {
+    let shoff = u64::from_le_bytes(elf[40..48].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(elf[60..62].try_into().unwrap()) as usize;
+    let names_index = u16::from_le_bytes(elf[62..64].try_into().unwrap()) as usize;
+    let names_header = &elf[shoff + names_index * 64..shoff + (names_index + 1) * 64];
+    let names_offset = u64::from_le_bytes(names_header[24..32].try_into().unwrap()) as usize;
+    for header in elf[shoff..shoff + count * 64].chunks_exact(64) {
+        let index = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let bytes = &elf[names_offset + index..];
+        let end = bytes.iter().position(|byte| *byte == 0).unwrap();
+        if &bytes[..end] == name.as_bytes() {
+            let address = u64::from_le_bytes(header[16..24].try_into().unwrap());
+            let off = u64::from_le_bytes(header[24..32].try_into().unwrap()) as usize;
+            let size = u64::from_le_bytes(header[32..40].try_into().unwrap()) as usize;
+            return (address, &elf[off..off + size]);
+        }
+    }
+    panic!("ELF section {name} not found");
+}
+
+fn cj_displacement(half: u16) -> i64 {
+    let h = i64::from(half);
+    let immediate = (((h >> 12) & 1) << 11) | (((h >> 11) & 1) << 4) | (((h >> 9) & 3) << 8)
+        | (((h >> 8) & 1) << 10) | (((h >> 7) & 1) << 6) | (((h >> 6) & 1) << 7)
+        | (((h >> 3) & 7) << 1) | (((h >> 2) & 1) << 5);
+    (immediate << 52) >> 52
+}
+
+fn jal_displacement(word: u32) -> i64 {
+    let immediate = ((word >> 31) << 20)
+        | (((word >> 12) & 0xff) << 12)
+        | (((word >> 20) & 1) << 11)
+        | (((word >> 21) & 0x3ff) << 1);
+    ((immediate as i32) << 11 >> 11) as i64
+}
+
+#[test]
+fn linker_relaxation_options_preserve_order_scopes_and_literal_calls() {
+    let source = "\
+.option norelax
+.option arch, +i
+.text
+_start:
+    call done
+    tail done
+    .option push
+    .option relax
+    call done
+    tail done
+    .option push
+    .option norelax
+    call 8
+    tail 8
+    .option pop
+    call done
+.data
+    .word 0
+.text
+    .option pop
+    call done
+    .option relax
+    call done
+done:
+    ret
+";
+    for target in [4, 8] {
+        let words = try_assemble_words(source, target).unwrap();
+        let opcodes: Vec<_> = words.iter().map(|word| word & 0x7f).collect();
+        assert_eq!(
+            opcodes,
+            [0x17, 0x67, 0x17, 0x67, 0x6f, 0x6f, 0x17, 0x67,
+             0x17, 0x67, 0x6f, 0x17, 0x67, 0x6f, 0x67],
+            "RV{} must honor global/local relax state and nested push/pop",
+            target * 8,
+        );
+        assert_eq!(words[6], 0x0000_0097);
+        assert_eq!(words[7], 0x0080_80e7);
+        assert_eq!(words[8], 0x0000_0317);
+        assert_eq!(words[9], 0x0083_0067);
+        assert_eq!(jal_displacement(words[4]), 40);
+        assert_eq!(jal_displacement(words[10]), 16);
+    }
+    assert!(try_assemble_words(".option pop\n.text\n_start:\nret\n", 8).is_err());
+}
+
+#[test]
+fn linker_relaxation_resolves_close_and_far_plt_targets_from_final_layout() {
+    let close = "\
+.data
+.extern printf
+.extern puts
+.text
+_start:
+    call printf
+    tail puts
+    j printf
+    jal ra, puts
+    .option norelax
+    call puts
+    ret
+";
+    let elf = try_assemble_elf(close, 8, false).unwrap();
+    let (plt_address, plt) = elf64_section(&elf, ".plt");
+    let (text_address, text) = elf64_section(&elf, ".text");
+    assert_eq!(text.len(), 28);
+    assert_eq!(plt.len(), 64);
+    let words: Vec<_> = text.chunks_exact(4)
+        .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap())).collect();
+    for (index, entry) in [0, 1, 0, 1].into_iter().enumerate() {
+        assert_eq!(words[index] & 0x7f, 0x6f);
+        let target = text_address as i64 + (index * 4) as i64 + jal_displacement(words[index]);
+        assert_eq!(target, plt_address as i64 + 32 + entry * 16);
+    }
+    assert_eq!(words[4] & 0x7f, 0x17);
+    assert_eq!(words[5] & 0x7f, 0x67);
+
+    let compact = try_assemble_elf(close, 8, true).unwrap();
+    let (compact_text_address, compact_text) = elf64_section(&compact, ".text");
+    let (compact_plt_address, compact_plt) = elf64_section(&compact, ".plt");
+    assert_eq!(compact_text.len(), 22);
+    assert!(compact_plt.chunks_exact(4).all(|word|
+        u32::from_le_bytes(word.try_into().unwrap()) & 3 == 3));
+    for (offset, entry) in [(0, 0), (8, 1)] {
+        let word = u32::from_le_bytes(compact_text[offset..offset + 4].try_into().unwrap());
+        assert_eq!(word & 0xfff, 0x0ef);
+        assert_eq!(compact_text_address as i64 + offset as i64 + jal_displacement(word),
+            compact_plt_address as i64 + 32 + entry * 16);
+    }
+    for (offset, entry) in [(4, 1), (6, 0)] {
+        let half = u16::from_le_bytes(compact_text[offset..offset + 2].try_into().unwrap());
+        assert_eq!(half & 0xe003, 0xa001, "expected c.j at offset {offset}");
+        assert_eq!(compact_text_address as i64 + offset as i64 + cj_displacement(half),
+            compact_plt_address as i64 + 32 + entry * 16);
+    }
+
+    let boundary = ".data\n.extern printf\n.text\n_start:\ncall printf\n.align 20\nret\n";
+    let elf = try_assemble_elf(boundary, 8, false).unwrap();
+    let (text_address, text) = elf64_section(&elf, ".text");
+    let (plt_address, _) = elf64_section(&elf, ".plt");
+    let call = u32::from_le_bytes(text[..4].try_into().unwrap());
+    assert_eq!(call & 0x7f, 0x6f, "the final aligned PLT target fits JAL");
+    assert_eq!(text_address as i64 + jal_displacement(call), plt_address as i64 + 32);
+
+    let far = ".data\n.extern printf\n.text\n_start:\n\
+               call printf\nj printf\n.align 21\nnear_plt:\ntail printf\n";
+    let elf = try_assemble_elf(far, 8, false).unwrap();
+    let (text_address, text) = elf64_section(&elf, ".text");
+    let (plt_address, _) = elf64_section(&elf, ".plt");
+    for offset in [0, 8] {
+        let hi = u32::from_le_bytes(text[offset..offset + 4].try_into().unwrap());
+        let lo = u32::from_le_bytes(text[offset + 4..offset + 8].try_into().unwrap());
+        assert_eq!(hi & 0x7f, 0x17);
+        assert_eq!(lo & 0x7f, 0x67);
+        let target = text_address as i64 + offset as i64
+            + (hi & 0xffff_f000) as i32 as i64 + (lo as i32 >> 20) as i64;
+        assert_eq!(target, plt_address as i64 + 32);
+    }
+    let offset = text.len() - 4;
+    let tail = u32::from_le_bytes(text[offset..].try_into().unwrap());
+    assert_eq!(tail & 0xfff, 0x06f);
+    assert_eq!(text_address as i64 + offset as i64 + jal_displacement(tail),
+        plt_address as i64 + 32);
 }
 
 #[test]
