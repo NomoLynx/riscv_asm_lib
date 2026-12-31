@@ -361,6 +361,18 @@ target_lbl:
 }
 
 #[test]
+fn global_is_accepted_as_an_alias_of_globl() {
+    let mut config = CodeGenConfiguration::default();
+    let program = parse_asm(".text\n.global entry\nentry:\nret\n", &mut config).unwrap();
+    let exported: Vec<_> = program.get_sections().iter()
+        .flat_map(|section| section.get_all_items())
+        .filter_map(|item| item.get_global_label())
+        .map(String::as_str)
+        .collect();
+    assert_eq!(exported, ["entry"]);
+}
+
+#[test]
 fn linker_relaxation_binds_calls_to_text_symbols_not_data_placeholders() {
     let words = try_assemble_words(
         ".data\ncallee:\n.dword 0\n.text\n_start:\ncall callee\nret\ncallee:\nret\n",

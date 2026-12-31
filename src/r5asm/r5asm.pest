@@ -49,7 +49,7 @@ file_directive = _{ #inc_name = file_directive_name ~ string }
 file_directive_name = { ".file" }
 
 globl_local_directive = _{ #inc_name = globl_local_directive_name ~ identifier }
-globl_local_directive_name = { ".globl" | ".local" | ".extern" }
+globl_local_directive_name = { ".globl" | ".global" | ".local" | ".extern" }
 
 weak_directive = ${
     #inc_name = weak_directive_name ~ (" " | "\t")+ ~ weak_name ~ (weak_space ~ "," ~ weak_space ~ weak_name)*
