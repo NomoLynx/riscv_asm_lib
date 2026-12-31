@@ -1,4 +1,5 @@
 use super::{assembler::parse_asm, code_gen_config::CodeGenConfiguration, instruction::Instruction};
+use core_utils::traits::generate_code::GenerateCode;
 
 fn first_word(source: &str, width: u8) -> u32 {
     let mut config = CodeGenConfiguration::default();
@@ -97,5 +98,18 @@ fn bitmanip_rev8_and_zext_halfword_use_width_specific_encodings() {
         ("zext.h x31, x30", 64, 0x080f4fbb),
     ] {
         assert_eq!(first_word(source, width), expected, "{source} at RV{width}");
+    }
+}
+
+#[test]
+fn bitmanip_rev8_round_trips_without_serializing_fixed_immediate() {
+    let source = "rev8 t0, a0";
+    for width in [32, 64] {
+        let mut config = CodeGenConfiguration::default();
+        config.set_build_target(width / 8);
+        let instructions = Instruction::from_string(source, &mut config).unwrap();
+        let rendered = instructions[0].generate_code_string();
+        assert_eq!(rendered, source);
+        assert_eq!(first_word(&rendered, width), first_word(source, width));
     }
 }
