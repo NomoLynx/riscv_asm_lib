@@ -4,23 +4,23 @@
 
 Because cross-repo GitHub Actions E2E CI triggers **post-merge on `main`**, **every pull request prepared for review or merge must first run a local build and execute all current host unit tests plus all C and assembly QEMU test cases** — never rely solely on `cargo test --lib` or a few targeted `.s` fixtures.
 
-### Required 7-Repo Sibling Workspace
-Build and validate in a clean 7-repository sibling layout (preserving any uncommitted work in active local checkouts):
-- `clang`, `riscv_asm_lib`, `test_code_data`, `core_utils`, `parser_lib`, `rust_macro`, `rust_macro_internal`
+### Required Sibling Workspace
+Build and validate in a clean sibling layout (preserving any uncommitted work in active local checkouts):
+- `clang`, `CLR`, `riscv_asm_lib`, `test_code_data`, `core_utils`, `parser_lib`, `rust_macro`, `rust_macro_internal`, `build_utils`
 
 ### Required Pre-PR Verification Commands
 1. **Assembler Unit & Integration Tests:**
    ```powershell
    cargo test --locked --test compact_dynamic
    ```
-2. **Full End-to-End Build + QEMU Suite (`run_qemu.ps1 -Mode all`):**
+2. **Full End-to-End Build + QEMU Suite (`gate.ps1`):** commit your changes first. The gate runs `run_qemu.ps1 -Mode all` in a shared workspace and build cache, waits for other gate runs, and tests your committed `HEAD` (see the `test_code_data` instructions).
    - **Windows (`pwsh` / PowerShell + WSL Ubuntu QEMU):**
      ```powershell
-     pwsh -NoProfile -File ..\test_code_data\tooling\qemu_exe\run_qemu.ps1 -Mode all -WslDistro Ubuntu
+     pwsh -NoProfile -File ..\test_code_data\tooling\qemu_exe\gate.ps1 -WslDistro Ubuntu
      ```
    - **Linux (`pwsh` + native QEMU):**
      ```bash
-     pwsh -NoProfile -File ../test_code_data/tooling/qemu_exe/run_qemu.ps1 -Mode all
+     pwsh -NoProfile -File ../test_code_data/tooling/qemu_exe/gate.ps1
      ```
 3. **Compact (`C` / `Zc`) Pass Changes (when touching `asm_program.rs`, `instruction.rs`, or `zc_instructions.rs`):**
    Also verify `examples/compact_native.rs` end-to-end in QEMU (`exit 42`) for `compact_native.s` (`on` and `off`) and `compact_native_offsets.s` (`on`).
@@ -43,4 +43,4 @@ A PR is ready for review/merge only when the full suite exits `0` with **`0` une
 Every PR description must include:
 1. **Summary & Issues Resolved**: Clear explanation of the problem, failure symptoms, and root causes being resolved.
 2. **Key Changes (with Associated Changed Files)**: Numbered key changes listing the exact changed file paths in each heading (for example, `1. **Short Title (`src/r5asm/file1.rs`, `src/r5asm/file2.rs`)**`), plus an **Associated Changed Files** mapping table when multiple files are modified.
-3. **Validation**: Exact local crate unit-test and full-suite (`run_qemu.ps1 -Mode all`) QEMU verification results (`Pass` / `Known Baseline` / `0` regressions).
+3. **Validation**: Exact local crate unit-test and full-suite (`gate.ps1`) QEMU verification results (`Pass` / `Known Baseline` / `0` regressions).
