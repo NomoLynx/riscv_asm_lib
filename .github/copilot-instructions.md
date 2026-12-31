@@ -4,9 +4,9 @@
 
 Because cross-repo GitHub Actions E2E CI triggers **post-merge on `main`**, **every pull request prepared for review or merge must first run a local build and execute all current host unit tests plus all C and assembly QEMU test cases** — never rely solely on `cargo test --lib` or a few targeted `.s` fixtures.
 
-### Required 7-Repo Sibling Workspace
-Build and validate in a clean 7-repository sibling layout (preserving any uncommitted work in active local checkouts):
-- `clang`, `riscv_asm_lib`, `test_code_data`, `core_utils`, `parser_lib`, `rust_macro`, `rust_macro_internal`
+### Required Sibling Workspace
+Build and validate in a clean sibling layout (preserving any uncommitted work in active local checkouts):
+- `clang`, `CLR`, `riscv_asm_lib`, `test_code_data`, `core_utils`, `parser_lib`, `rust_macro`, `rust_macro_internal`, `build_utils`
 
 ### Required Pre-PR Verification Commands
 1. **Assembler Unit & Integration Tests:**
