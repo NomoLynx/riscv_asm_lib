@@ -2,12 +2,14 @@
 
 this file contains macro instruction for RiscV asm. Please make sure the asm code only contains basic instructions, not previlege ones or other types. check BaseIntegerInstructions for those instructions. if more instruction required to be added, reference exit.
 
-Note: same-name macro variants dispatched by operand form (e.g. exit / exit_reg) are registered in src/r5asm/macro_instruction/macro_overload.rs (MACRO_OVERLOADS). To add such a variant, add one row there and a template section in this file; no parsing or expansion code needs to change.
+Note: same-name macro variants dispatched by operand form (e.g. exit / exit_reg) are registered in src/r5asm/macro_instruction/macro_overload.rs (MACRO_OVERLOADS). To add such a variant, add one row there and a template section in this file; no parsing or expansion code needs to change. A new macro name must also be listed in one of the `tt_extension_*` or `pseudoinstructions_*` rules in src/r5asm/r5asm.pest, or the assembler rejects it while parsing.
 
 | CLang | ASM |
 | --- | --- |
 | exit | [exit the code](#exit-the-code) |
 | exit_reg | [exit code in reg](#exit-code-in-reg) |
+| htif_exit | [htif exit with immediate](#htif-exit-with-immediate) |
+| htif_exit_reg | [htif exit with register](#htif-exit-with-register) |
 | push64 | [push int64 to memory](#push-int64-to-memory) |
 | pop64 | [pop int64](#pop-int64) |
 | pushf | [push int32 to memory](#push-int32-to-memory) |
@@ -56,6 +58,35 @@ exit the current process, $1 is the register holding the exit code
     addi    a7, x0, 93  # Service command code 93 terminates
     ecall               # Call linux to terminate the program
 
+```
+
+## htif exit with immediate
+
+end a bare-metal HTIF program on RV32 or RV64, $1 is the exit code (-2048 to 2047). Needs the `tohost` symbol that HTIF linking (`enable_htif` / `--htif`) provides. Clobbers t0 and t1.
+
+```asm
+    ori     t1, x0, $1      # ori, not addi, so a zero code is never dropped as a no-op
+    slli    t1, t1, 1
+    ori     t1, t1, 1       # tohost payload (code << 1) | 1 selects the HTIF exit command
+    la      t0, tohost
+    fence   rw, w
+    sw      t1, t0, 0
+    sw      x0, t0, 4       # HTIF devices act on the upper-word write
+    jal     x0, 0           # spin until the host stops the hart
+```
+
+## htif exit with register
+
+same as htif exit with immediate, but $1 is the register holding the exit code. Clobbers t0 and t1.
+
+```asm
+    slli    t1, $1, 1
+    ori     t1, t1, 1
+    la      t0, tohost
+    fence   rw, w
+    sw      t1, t0, 0
+    sw      x0, t0, 4
+    jal     x0, 0
 ```
 
 ## push int64 to memory

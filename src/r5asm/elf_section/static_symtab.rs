@@ -752,6 +752,23 @@ tohost:
     }
 
     #[test]
+    fn htif_exit_macros_need_htif_and_write_the_upper_word_last() {
+        let src = ".text\n_start:\n    htif_exit a0\n    htif_exit 0\n";
+        // sw t1, 0(t0); sw x0, 4(t0); jal x0, 0. HTIF devices act on the upper-word store.
+        let tail = [0x0062_a023u32, 0x0002_a223, 0x0000_006f];
+        for target in [4, 8] {
+            let elf = build_with_htif(src, target, true).unwrap();
+            let words: Vec<u32> = elf[0x1000..0x1000 + 17 * 4]
+                .chunks_exact(4)
+                .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(words[5..8], tail, "register form, target {target}");
+            assert_eq!(words[14..17], tail, "immediate form, target {target}");
+            assert!(build_with_htif(src, target, false).is_err(), "tohost must be missing without HTIF");
+        }
+    }
+
+    #[test]
     fn rvsln_parses_enable_htif_and_htif_alias() {
         let dir = std::env::temp_dir().join(format!("r5asm_htif_ini_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);

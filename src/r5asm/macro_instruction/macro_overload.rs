@@ -102,6 +102,11 @@ pub const MACRO_OVERLOADS: &[MacroOverload] = &[
         param_forms: &[MacroOperandForm::Register],
         target: "exit_reg",
     },
+    MacroOverload {
+        name: "htif_exit",
+        param_forms: &[MacroOperandForm::Register],
+        target: "htif_exit_reg",
+    },
 ];
 
 /// Resolve overload: takes a lowercase macro name + operand-form list and returns the
@@ -389,6 +394,18 @@ mod tests {
         let msg = format!("{err:?}");
         assert!(msg.contains("parameter count mismatch"), "unexpected: {msg}");
         assert!(msg.contains("exit_reg"), "error should list registered overloads: {msg}");
+    }
+
+    #[test]
+    fn expand_htif_exit_dispatches_by_operand_form() {
+        let mut config = CodeGenConfiguration::default();
+        // `ori` rather than `addi`, so a zero exit code is never treated as a no-op.
+        let incs = Instruction::from_string("htif_exit 0", &mut config).unwrap();
+        assert_inc(&incs[0], "ORI", Some("t1"), Some("x0"), None, Some("0"));
+        for source in ["htif_exit a0", "htif_exit_reg a0"] {
+            let incs = Instruction::from_string(source, &mut config).unwrap();
+            assert_inc(&incs[0], "SLLI", Some("t1"), Some("a0"), None, Some("1"));
+        }
     }
 
     #[test]

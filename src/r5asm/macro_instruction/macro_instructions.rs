@@ -52,8 +52,8 @@ impl MacroInstructionHashMap {
 
     /// [Macro Expansion Entry Point]
     ///
-    /// - To add a new macro instruction: just add a table row and a template section in
-    ///   `macro_instruction.md`; no Rust code changes needed.
+    /// - To add a new macro instruction: add a table row and a template section in
+    ///   `macro_instruction.md`, and list the name in a pseudo-instruction rule of `r5asm.pest`.
     /// - To add a same-name variant with a different operand form (e.g. `exit` for an immediate
     ///   vs. `exit_reg` for a register): just add one entry to `MACRO_OVERLOADS` in
     ///   `macro_overload.rs` and add the target template in the Markdown file.
