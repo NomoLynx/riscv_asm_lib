@@ -490,6 +490,9 @@ families include:
 - **Zc** — `Zca`, `Zcb`, `Zcd`, `Zcf`, `Zclsd`, `Zcmop`, `Zcmp`, and `Zcmt`
   parsing and emission; `Zce` is represented as the applicable composition
 - **Zicond** — `czero.eqz` and `czero.nez`
+- **XTheadBb 1.0** — `th.rev rd, rs1` reverses all XLEN bytes on RV32 and
+  RV64. It requires a whole-file `.option arch, +xtheadbb` before the first
+  section. The directive does not enable the extension on the target CPU.
 - **K crypto** — RV32 and RV64 AES forms, SHA-256/SHA-512, SM3, SM4, and the
   `Zbkb`/`Zbkc`/`Zbkx` scalar building blocks; `Zkr` and `Zkt` are treated as
   CSR/timing properties rather than extra arithmetic opcodes

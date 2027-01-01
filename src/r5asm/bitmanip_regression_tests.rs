@@ -1,13 +1,17 @@
-use super::{assembler::parse_asm, code_gen_config::CodeGenConfiguration, instruction::Instruction};
+use super::{asm_error::AsmError, assembler::parse_asm, code_gen_config::CodeGenConfiguration, instruction::Instruction};
 use core_utils::traits::generate_code::GenerateCode;
 
 fn first_word(source: &str, width: u8) -> u32 {
+    first_word_of_program(&format!(".text\n_start:\n{source}\n"), width).unwrap()
+}
+
+fn first_word_of_program(source: &str, width: u8) -> Result<u32, AsmError> {
     let mut config = CodeGenConfiguration::default();
     config.set_build_target(width / 8);
-    let mut program = parse_asm(&format!(".text\n_start:\n{source}\n"), &mut config).unwrap();
-    program.second_round(&mut config).unwrap();
-    program.third_round().unwrap();
-    let bytes = program.generate_binary(&mut config).unwrap();
+    let mut program = parse_asm(source, &mut config)?;
+    program.second_round(&mut config)?;
+    program.third_round()?;
+    let bytes = program.generate_binary(&mut config)?;
     let offset = if width == 32 {
         let ph = u32::from_le_bytes(bytes[28..32].try_into().unwrap()) as usize;
         u32::from_le_bytes(bytes[ph + 4..ph + 8].try_into().unwrap()) as usize
@@ -15,7 +19,7 @@ fn first_word(source: &str, width: u8) -> u32 {
         let ph = u64::from_le_bytes(bytes[32..40].try_into().unwrap()) as usize;
         u64::from_le_bytes(bytes[ph + 8..ph + 16].try_into().unwrap()) as usize
     };
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    Ok(u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()))
 }
 
 #[test]
@@ -111,5 +115,50 @@ fn bitmanip_rev8_round_trips_without_serializing_fixed_immediate() {
         let rendered = instructions[0].generate_code_string();
         assert_eq!(rendered, source);
         assert_eq!(first_word(&rendered, width), first_word(source, width));
+    }
+
+    #[test]
+    fn bitmanip_th_rev_round_trips_with_same_word_on_rv32_and_rv64() {
+        let source = "th.rev x28, x29";
+        let options = ".option arch, +xtheadba, +xtheadbb\n.option arch, -xtheadba, -xtheadbb\n.option arch, +xtheadbb\n";
+        for width in [32, 64] {
+            let mut config = CodeGenConfiguration::default();
+            config.set_build_target(width / 8);
+            let instructions = Instruction::from_string(source, &mut config).unwrap();
+            assert_eq!(instructions.len(), 1);
+            let rendered = instructions[0].generate_code_string();
+            assert_eq!(rendered, source);
+            let word = first_word_of_program(&format!("{options}.text\n_start:\n{rendered}\n"), width).unwrap();
+            assert_eq!(word, 0x820e9e0b, "RV{width}");
+        }
+    }
+
+    #[test]
+    fn bitmanip_th_rev_requires_explicit_whole_file_xtheadbb() {
+        for width in [32, 64] {
+            for options in [
+                "",
+                ".option arch, +xtheadba, +zbb\n",
+                ".option arch, +xtheadbb\n.option arch, -xtheadbb\n",
+            ] {
+                let input = format!("{options}.text\n_start:\nth.rev x28, x29\n");
+                let error = first_word_of_program(&input, width).unwrap_err();
+                assert!(format!("{error:?}").contains("and .option arch, +xtheadbb"), "{error:?}");
+            }
+            let error = first_word_of_program(".text\n.option arch, +xtheadbb\nth.rev x28, x29\n", width)
+                .unwrap_err();
+            assert!(format!("{error:?}").contains("XTheadBb is a whole-file option"), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn bitmanip_th_rev_rejects_malformed_operands() {
+        let options = ".option arch, +xtheadbb\n.text\n_start:\n";
+        for source in ["th.rev x28", "th.rev x28, x29, x0", "th.rev x28, x29, 0", "th.revw x28, x29"] {
+            assert!(first_word_of_program(&format!("{options}{source}\n"), 64).is_err(), "{source}");
+        }
+        let error = first_word_of_program(".option arch, +xtheadbb\n.text\n_start:\nth.rev x28, fa0\n", 64)
+            .unwrap_err();
+        assert!(format!("{error:?}").contains("requires two integer registers"), "{error:?}");
     }
 }

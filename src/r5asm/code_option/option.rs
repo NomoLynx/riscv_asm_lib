@@ -24,6 +24,9 @@ pub struct CodeOption {
     #[getter(skip)]
     #[setter(skip)]
     xtheadba: Option<bool>,
+    #[getter(skip)]
+    #[setter(skip)]
+    xtheadbb: Option<bool>,
     operation: Option<OptionOperation>,
 }
 
@@ -33,8 +36,10 @@ impl CodeOption {
         let add = tok.starts_with('+');
         let name = tok[1..].to_ascii_lowercase();
         let ext = Ext::from_name(&name).expect("grammar guarantees a valid name");
-        if ext == Ext::Xtheadba {
-            self.xtheadba = Some(add);
+        match ext {
+            Ext::Xtheadba => self.xtheadba = Some(add),
+            Ext::Xtheadbb => self.xtheadbb = Some(add),
+            _ => {}
         }
         if add {
             self.explicit.insert(ext);
@@ -193,6 +198,7 @@ impl CodeOption {
             rve_enabled: false,
             rve_disabled: false,
             xtheadba: None,
+            xtheadbb: None,
             operation: None,
         }
     }
@@ -218,11 +224,16 @@ impl Add for CodeOption {
         result.explicit.union(&other.explicit);
         result.effective.union(&other.effective);
         result.ever_enabled.union(&other.ever_enabled);
-        if let Some(enabled) = other.xtheadba {
-            result.xtheadba = Some(enabled);
-            if !enabled {
-                result.explicit.remove(Ext::Xtheadba);
-                result.effective.remove(Ext::Xtheadba);
+        for (ext, state, change) in [
+            (Ext::Xtheadba, &mut result.xtheadba, other.xtheadba),
+            (Ext::Xtheadbb, &mut result.xtheadbb, other.xtheadbb),
+        ] {
+            if let Some(enabled) = change {
+                *state = Some(enabled);
+                if !enabled {
+                    result.explicit.remove(ext);
+                    result.effective.remove(ext);
+                }
             }
         }
         result.relax |= other.relax;
