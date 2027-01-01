@@ -144,7 +144,10 @@ fn bitmanip_th_rev_requires_explicit_whole_file_xtheadbb() {
         ] {
             let input = format!("{options}.text\n_start:\nth.rev x28, x29\n");
             let error = first_word_of_program(&input, width).unwrap_err();
-            assert!(format!("{error:?}").contains("and .option arch, +xtheadbb"), "{error:?}");
+            assert!(
+                format!("{error:?}").contains("th.rev x28, x29 requires 'Xtheadbb'"),
+                "RV{width} with {options:?}: {error:?}",
+            );
         }
         let error = first_word_of_program(".text\n.option arch, +xtheadbb\nth.rev x28, x29\n", width)
             .unwrap_err();
