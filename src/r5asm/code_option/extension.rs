@@ -92,6 +92,7 @@ define_exts! {
     Sdext => "sdext", Sdtrig => "sdtrig",
 
     Xtheadba => "xtheadba",
+    Xtheadbb => "xtheadbb",
 }
 
 // ---------------------------------------------------------------------------
@@ -271,6 +272,7 @@ impl Default for ExtSet {
         // Preserve legacy standard-extension defaults; vendor instructions require opt-in.
         let mut set = ExtSet([!0; WORDS]);
         set.remove(Ext::Xtheadba);
+        set.remove(Ext::Xtheadbb);
         set
     }
 }

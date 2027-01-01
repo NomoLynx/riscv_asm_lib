@@ -111,6 +111,7 @@ impl OpCode {
             "SH2ADD.UW" => Some(Self::Sh2adduw),
             "SH3ADD.UW" => Some(Self::Sh3adduw),
             "TH.ADDSL" => Some(Self::Thaddsl),
+            "TH.REV" => Some(Self::Threv),
 
             //RV32/64 Zbc extension ops
             "CLMUL" => Some(Self::Clmul),
@@ -411,7 +412,7 @@ impl OpCode {
 
     pub (crate) fn get_instruction_type(&self) -> InstructionTypes {
         match self {
-            Self::Thaddsl => InstructionTypes::R,
+            Self::Thaddsl | Self::Threv => InstructionTypes::R,
             _ => Self::to_instruction_type(self.get_value() as u32),
         }
     }

@@ -169,16 +169,20 @@ impl AsmProgram {
                 Rule::weak_directive => leading_weak.push(Directive::from_pair(&p, config)?),
                 Rule::section => {
                     if let Some(mut section) = Section::from_pair(&p, config)? {
-                        let has_local_xtheadba = section.get_all_items().iter()
+                        let local_vendor_option = section.get_all_items().iter()
                             .filter_map(|item| item.get_directive())
                             .filter(|directive| directive.get_name() == &DirectiveName::Option)
-                            .any(|directive| directive.get_parameters().iter()
-                                .flat_map(|param| param.split(',').map(str::trim))
-                                .any(|token| matches!(token, "+xtheadba" | "-xtheadba")));
-                        if has_local_xtheadba {
+                            .flat_map(|directive| directive.get_parameters().iter())
+                            .flat_map(|param| param.split(',').map(str::trim))
+                            .find_map(|token| match token {
+                                "+xtheadba" | "-xtheadba" => Some("XTheadBa"),
+                                "+xtheadbb" | "-xtheadbb" => Some("XTheadBb"),
+                                _ => None,
+                            });
+                        if let Some(extension) = local_vendor_option {
                             return Err(AsmError::GeneralError(
                                 (file!(), line!()).into(),
-                                "XTheadBa is a whole-file option; set it before the first section".into(),
+                                format!("{extension} is a whole-file option; set it before the first section"),
                             ));
                         }
                         for item in section.get_all_items_mut() {
@@ -2619,6 +2623,22 @@ impl AsmProgram {
                 Ok([r].to_vec())
             }
             InstructionTypes::R => {
+                if op_code == OpCode::Threv {
+                    if !matches!(build_target, 4 | 8) || !code_option.contains_extension(Ext::Xtheadbb) {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            "th.rev requires RV32 or RV64 and .option arch, +xtheadbb".into(),
+                        ));
+                    }
+                    if [inc.r0_name.as_deref(), inc.r1_name.as_deref()].into_iter()
+                        .any(|reg| !reg.is_some_and(Register::is_integer_register_name))
+                    {
+                        return Err(AsmError::GeneralError(
+                            (file!(), line!()).into(),
+                            "th.rev requires two integer registers".into(),
+                        ));
+                    }
+                }
                 let xtheadba_funct7 = if op_code == OpCode::Thaddsl {
                     if build_target != 8 || !code_option.contains_extension(Ext::Xtheadba) {
                         return Err(AsmError::GeneralError(
