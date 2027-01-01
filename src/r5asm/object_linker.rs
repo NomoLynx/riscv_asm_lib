@@ -774,6 +774,33 @@ mod tests {
     }
 
     #[test]
+    fn compressed_objects_relax_and_align_to_gnu_bytes() {
+        let mut config = CodeGenConfiguration::default();
+        config.set_optimize_to_compact_code(true);
+        let program = parse_asm(
+            ".text\n_start:\n li a0, 1\n beqz a0, _start\n call ext\n .option norvc\n li a0, 2\n \
+             .option rvc\n .align 3\nafter:\n j _start\n",
+            &mut config,
+        ).unwrap();
+        let bytes = compile_relocatable(&program, &HashSet::from(["_start".into()]), &[], &mut config).unwrap();
+        let entry = read_object(&bytes).unwrap();
+        assert_eq!(entry.flags & 1, 1);
+        let kinds = entry.relocations.iter().map(|r| r.kind).collect::<Vec<_>>();
+        assert_eq!(kinds, [
+            object::elf::R_RISCV_RVC_BRANCH, object::elf::R_RISCV_CALL_PLT,
+            object::elf::R_RISCV_ALIGN, object::elf::R_RISCV_RVC_JUMP,
+        ]);
+        let ext = assemble(".text\next:\n ret\n", &["ext"]);
+        let output = link_objects(&[entry, ext]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        // The text GNU as and GNU ld produce for these sources.
+        assert_eq!(segment_bytes(&elf, object::elf::PF_X).1, [
+            0x05, 0x45, 0x7d, 0xdd, 0xef, 0x00, 0xe0, 0x00, 0x13, 0x05, 0x20, 0x00,
+            0x13, 0x00, 0x00, 0x00, 0xc5, 0xbf, 0x67, 0x80, 0x00, 0x00,
+        ]);
+    }
+
+    #[test]
     fn link_relaxation_keeps_branches_and_alignment_correct() {
         let entry = assemble(
             ".text\n_start:\n beq x0, x0, after\n call ext\n .align 3\nafter:\n call ext\n j _start\n",

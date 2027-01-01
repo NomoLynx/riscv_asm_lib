@@ -76,18 +76,27 @@ enum BranchWidenAction {
     ExpandFar(Instruction, String),
 }
 
+/// `.option` state that applies to the instructions following it, restored by `push`/`pop`.
+#[derive(Clone, Copy)]
+struct CodeState {
+    relax: bool,
+    compress: bool,
+}
+
 impl AsmProgram {
-    fn apply_relaxation_option(
+    fn apply_code_option(
         token: &str,
-        enabled: &mut bool,
-        stack: &mut Vec<bool>,
+        state: &mut CodeState,
+        stack: &mut Vec<CodeState>,
     ) -> Result<(), AsmError> {
         match token {
-            "relax" => *enabled = true,
-            "norelax" => *enabled = false,
-            "push" => stack.push(*enabled),
+            "relax" => state.relax = true,
+            "norelax" => state.relax = false,
+            "rvc" => state.compress = true,
+            "norvc" => state.compress = false,
+            "push" => stack.push(*state),
             "pop" => {
-                *enabled = stack.pop().ok_or_else(|| AsmError::GeneralError(
+                *state = stack.pop().ok_or_else(|| AsmError::GeneralError(
                     (file!(), line!()).into(),
                     ".option pop without a matching .option push".to_string(),
                 ))?;
@@ -103,16 +112,14 @@ impl AsmProgram {
         let mut sections = Vec::default();
         let mut options = Vec::default();
         let mut leading_weak = Vec::new();
-        let mut relaxation_enabled = true;
-        let mut relaxation_stack = Vec::new();
+        let mut code_state = CodeState { relax: true, compress: true };
+        let mut code_state_stack = Vec::new();
 
         for (r, p) in pairs {
             match r {
                 Rule::global_option => {
                     for param in p.clone().into_inner().filter(|p| p.as_rule() == Rule::option_directive_param) {
-                        Self::apply_relaxation_option(
-                            param.as_str(), &mut relaxation_enabled, &mut relaxation_stack,
-                        )?;
+                        Self::apply_code_option(param.as_str(), &mut code_state, &mut code_state_stack)?;
                     }
                     let items_vec = p.into_inner()
                         .map(|x| (x.as_rule(), x))
@@ -193,14 +200,13 @@ impl AsmProgram {
                                     for token in directive.get_parameters().iter()
                                         .flat_map(|param| param.split(',').map(str::trim))
                                     {
-                                        Self::apply_relaxation_option(
-                                            token, &mut relaxation_enabled, &mut relaxation_stack,
-                                        )?;
+                                        Self::apply_code_option(token, &mut code_state, &mut code_state_stack)?;
                                     }
                                 }
                             }
                             if let Some(inc) = item.get_inc_mut() {
-                                inc.relaxation_enabled = relaxation_enabled;
+                                inc.relaxation_enabled = code_state.relax;
+                                inc.compression_enabled = code_state.compress;
                             }
                         }
                         sections.push(section);
@@ -649,7 +655,7 @@ impl AsmProgram {
     /// Object text with relaxable `call`/`tail` or symbol-address pairs is laid out so that a linker
     /// may shrink it: each alignment reserves its worst-case padding, which the linker trims. Literal
     /// PC-relative offsets cannot be relocated, so pairs whose deletion they cross stay unmarked.
-    fn prepare_linker_relaxation(&mut self) -> Result<(), AsmError> {
+    fn prepare_linker_relaxation(&mut self, compacting: bool) -> Result<(), AsmError> {
         for section in self.sections.iter_mut().filter(|section| section.get_section_type() == SectionType::Text) {
             let items = section.get_all_items();
             let rel_fun = |index: usize| items[index].get_inc().and_then(|inc| inc.rel_fun.as_deref()).unwrap_or("");
@@ -674,7 +680,7 @@ impl AsmProgram {
             if pairs.is_empty() {
                 continue;
             }
-            let compressed = items.iter().filter_map(|item| item.get_inc()).any(|inc| {
+            let compressed = compacting || items.iter().filter_map(|item| item.get_inc()).any(|inc| {
                 let name = inc.name.to_ascii_lowercase();
                 name.starts_with("c.") || name.starts_with("cm.")
             });
@@ -751,6 +757,7 @@ impl AsmProgram {
         hi.set_imm_value(label);
         hi.rel_fun = Some("%pcrel_hi".to_string());
         hi.relaxation_enabled = inc.relaxation_enabled;
+        hi.compression_enabled = inc.compression_enabled;
 
         let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
         let mut lo = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
@@ -759,6 +766,7 @@ impl AsmProgram {
         lo.set_imm_value(label);
         lo.rel_fun = Some("%pcrel_lo".to_string());
         lo.relaxation_enabled = inc.relaxation_enabled;
+        lo.compression_enabled = inc.compression_enabled;
 
         Ok(vec![
             SectionItem2::new(0, SectionItem::Instruction(hi)),
@@ -787,8 +795,9 @@ impl AsmProgram {
     pub(crate) fn second_round_for_object(
         &mut self, config: &mut CodeGenConfiguration, weak_symbols: &HashSet<&str>,
     ) -> Result<(), AsmError> {
+        let compact = config.get_optimize_to_compact_code();
         // Objects have no PLT: calls to external symbols must stay relocatable pairs.
-        diagnostics::phase("expand_relax", || self.second_round_inner(config, false, weak_symbols, false))
+        diagnostics::phase("expand_relax", || self.second_round_inner(config, compact, weak_symbols, false))
     }
 
     fn second_round_inner(
@@ -826,8 +835,10 @@ impl AsmProgram {
                                 let replacements = Instruction::expand_far_literal_jump(
                                     rd, scratch, inc.imm_to_i64()?, "call/tail",
                                 )?;
+                                let compress = inc.compression_enabled;
                                 new_item_list.extend(replacements.into_iter().map(|mut inc| {
                                     inc.relaxation_enabled = false;
+                                    inc.compression_enabled = compress;
                                     SectionItem2::new(0, SectionItem::Instruction(inc))
                                 }));
                                 continue;
@@ -876,7 +887,7 @@ impl AsmProgram {
         self.update_all_section_offsets_with_text_base(0)?;
 
         if !has_plt {
-            self.prepare_linker_relaxation()?;
+            self.prepare_linker_relaxation(optimize_compact)?;
         }
 
         if optimize_compact {
@@ -1299,7 +1310,10 @@ impl AsmProgram {
                 let imm = inc.imm_to_i64()?;
                 let target_bytes = inc.zc_target_bytes.unwrap_or(8);
                 let incs = Instruction::li_from_imm_for_target(rd, imm, target_bytes)?;
-                Ok(incs.into_iter().map(|i| SectionItem2::new(0, SectionItem::Instruction(i))).collect())
+                Ok(incs.into_iter().map(|mut i| {
+                    i.compression_enabled = inc.compression_enabled;
+                    SectionItem2::new(0, SectionItem::Instruction(i))
+                }).collect())
             }
             "call" | "tail" => { 
                 // don't process here and leave for next function
@@ -1374,6 +1388,7 @@ impl AsmProgram {
                         r.symbolic_branch_target = Some(label);
                         r.far_jump_scratch = inc.far_jump_scratch.clone();
                         r.relaxation_enabled = inc.relaxation_enabled;
+                        r.compression_enabled = inc.compression_enabled;
                         r.set_imm_value(&offset.to_string());
                         r.set_virtual_address(offset as u32);
                         Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r))])
@@ -1421,6 +1436,7 @@ impl AsmProgram {
                 jump.set_imm_value(&label);
                 jump.far_jump_scratch = Some(if is_tail { "x6" } else { "ra" }.to_string());
                 jump.relaxation_enabled = inc.relaxation_enabled;
+                jump.compression_enabled = inc.compression_enabled;
                 if inc.relaxation_enabled && !weak && label_offset
                     .get_single_label_offset_checked(&label, Some(current_offset))?.is_some()
                 {
