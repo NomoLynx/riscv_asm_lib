@@ -283,6 +283,8 @@ does not implement GNU linker scripts or global-pointer relaxation.
 Static links with explicit `_start` merge RV64 default-priority `.init_array`
 entries in selected object and entry order and resolve `__init_array_start`
 and `__init_array_end` to that table. Startup code must invoke the entries.
+Constructor-table bounds without inputs (`__preinit_array_*`, `__init_array_*`,
+`__fini_array_*`) resolve to an empty range, as with GNU linker scripts.
 Priority-suffixed arrays and dynamic initialization are not supported.
 Non-allocated `.gnu.warning.<symbol>` data is preserved in objects and
 reported for referenced winning static definitions, not loaded by the guest.
@@ -293,15 +295,25 @@ that caused its extraction.
 [Dynamic linking](src/r5asm/shared_object.rs) emits PIC shared objects and
 separate dynamic executables with eager GOT/PLT binding, public function/data
 symbols, SONAME/NEEDED metadata, and standard loader relocations. Static/private
-symbols are not exported; executable data definitions can interpose.
+and hidden symbols are not exported; executable data definitions can interpose.
+
+Both linkers accept GNU-built objects and archives for this profile, including
+GCC's default PIE code and GNU Newlib/libgcc. `R_RISCV_ALIGN` padding is trimmed
+to the required boundary, compressed branch and jump relocations are applied,
+and label differences (`R_RISCV_ADD*`/`SUB*`, `R_RISCV_32_PCREL`) are computed.
+A GOT load (`R_RISCV_GOT_HI20`) of a locally bound symbol becomes a direct
+PC-relative address computation; preemptible symbols keep a dynamic GOT entry.
+Hidden and internal definitions bind within the output. `.eh_frame` is dropped:
+no unwind tables are registered or indexed.
 
 The C CLI is in sibling `test_code_data/tooling/cbuild`. It exposes `-c`,
 `--static-lib`, `--shared`, `--soname`, and `.o`/`.a`/`.so` input linking. These
 paths preserve the current C backend's caller-owned frame/argument convention;
 standard ELF containers alone do not certify another compiler's C ABI.
 The initial supported object profile is little-endian RV64 LP64D. TLS, common
-symbols, indirect-function resolvers, non-default global visibility, other relocation kinds, and dynamic
-address sequences outside the supported compiler-emitted pairs are rejected.
+symbols, indirect-function resolvers, protected visibility, other relocation kinds
+(reported by name), and dynamic address sequences outside the supported
+compiler-emitted pairs are rejected.
 Existing `.s`/`.rvsln` builds and their output conventions are unchanged.
 
 The direct single-file build path remains available, and the project also exposes dedicated initialization entry points for INI-driven flows.
