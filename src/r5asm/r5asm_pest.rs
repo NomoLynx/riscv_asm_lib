@@ -180,11 +180,21 @@ pub struct SectionItem2 {
     offset : OffsetInSection,
     item : SectionItem, 
     source: Option<core_utils::diagnostics::SourceSpan>,
+    /// Alignment padding reserved for the linker to trim, instead of the padding computed here.
+    reserved_padding: Option<u32>,
 }
 
 impl SectionItem2 {
     pub fn new(offset:OffsetInSection, item:SectionItem) -> Self {
-        Self { offset, item, source: None }
+        Self { offset, item, source: None, reserved_padding: None }
+    }
+
+    pub(crate) fn reserved_padding(&self) -> Option<u32> {
+        self.reserved_padding
+    }
+
+    pub(crate) fn reserve_padding(&mut self, size: u32) {
+        self.reserved_padding = Some(size);
     }
 
     pub fn get_source(&self) -> Option<&core_utils::diagnostics::SourceSpan> {

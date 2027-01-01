@@ -1,10 +1,46 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use super::object_file::{NativeObject, NativeSectionKind, NativeSymbolDefinition};
 use super::object_linker::align;
 
 const NOP: [u8; 4] = 0x0000_0013u32.to_le_bytes();
 const C_NOP: [u8; 2] = 0x0001u16.to_le_bytes();
+
+/// `size` bytes of no-op instructions, ending in `c.nop` when `size` is not a multiple of four.
+pub(crate) fn nop_padding(size: usize) -> Vec<u8> {
+    let mut padding = NOP.repeat(size / 4);
+    if size % 4 != 0 {
+        padding.extend_from_slice(&C_NOP[..size % 4]);
+    }
+    padding
+}
+
+/// Replace each `auipc`+`jalr` pair named by a call relocation index with one `jal`.
+pub(crate) fn shrink_calls(object: &mut NativeObject, sites: &[usize]) -> Result<(), String> {
+    let mut ranges = BTreeMap::<usize, Vec<(u64, u64)>>::new();
+    for &index in sites {
+        let relocation = object.relocations.get_mut(index).ok_or("Object link: invalid relaxation site")?;
+        let section = object.sections.get_mut(relocation.section).ok_or("Object link: invalid relaxation section")?;
+        let at = usize::try_from(relocation.offset).map_err(|_| "Object link: offset exceeds host range")?;
+        let pair = at.checked_add(8).and_then(|end| section.data.get_mut(at..end))
+            .ok_or("Object link: call extends beyond its section")?;
+        let auipc = u32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]);
+        let jalr = u32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]);
+        if auipc & 0x7f != 0x17 || jalr & 0x707f != 0x67 || (auipc >> 7) & 31 != (jalr >> 15) & 31 {
+            return Err(format!("Object link: relaxable call in '{}' is not an auipc/jalr pair", section.name));
+        }
+        pair[..4].copy_from_slice(&(0x6f | (jalr & 0xf80)).to_le_bytes());
+        relocation.kind = object::elf::R_RISCV_JAL;
+        relocation.relax = false;
+        ranges.entry(relocation.section).or_default().push((relocation.offset + 4, 4));
+    }
+    for (section, mut ranges) in ranges {
+        ranges.sort_unstable();
+        delete_bytes(object, section, &ranges)?;
+    }
+    Ok(())
+}
 
 /// Delete `(offset, length)` byte ranges from one section, moving the symbols, relocations and
 /// addends that refer to later bytes. Ranges must be sorted, disjoint and inside the section.
@@ -121,13 +157,7 @@ fn align_section(object: &mut NativeObject, section: usize) -> Result<(), String
         if needed > padding {
             return Err(format!("Object link: {padding} padding bytes cannot reach {alignment}-byte alignment in '{}'", input.name));
         }
-        for chunk in input.data[offset as usize..(offset + needed) as usize].chunks_mut(4) {
-            if chunk.len() == 4 {
-                chunk.copy_from_slice(&NOP);
-            } else {
-                chunk.copy_from_slice(&C_NOP);
-            }
-        }
+        input.data[offset as usize..(offset + needed) as usize].copy_from_slice(&nop_padding(needed as usize));
         if needed < padding {
             ranges.push((offset + needed, padding - needed));
             removed += padding - needed;
@@ -152,7 +182,9 @@ mod tests {
             name: name.to_string(), kind: NativeSymbolKind::Function, local: true, weak: false, hidden: false,
             size, definition: NativeSymbolDefinition::Section(0, offset),
         };
-        let relocation = |section, offset, symbol, kind, addend| NativeRelocation { section, offset, symbol, kind, addend };
+        let relocation = |section, offset, symbol, kind, addend| NativeRelocation {
+            section, offset, symbol, kind, addend, relax: false,
+        };
         let object = NativeObject {
             sections: vec![
                 NativeSection { name: ".text".into(), kind: NativeSectionKind::Text, alignment: 2, size: 14, data: text },

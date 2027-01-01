@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::elf_file::ElfFile;
 use super::object_file::{
     NativeObject, NativeRelocation, NativeSectionKind, NativeSymbolDefinition,
 };
-use super::section_edit::apply_alignment;
+use super::section_edit::{apply_alignment, shrink_calls};
 
 pub(crate) fn align(value: u64, alignment: u64) -> Result<u64, String> {
     if !alignment.is_power_of_two() {
@@ -206,12 +207,73 @@ impl ObjectLayout {
     }
 }
 
+/// The text definition a call resolves to. Only code keeps its distance to a call as code shrinks.
+pub(crate) fn code_definition(
+    objects: &[NativeObject], globals: &BTreeMap<String, (usize, usize)>, object: usize, symbol: usize,
+) -> Option<(usize, usize)> {
+    let item = objects.get(object)?.symbols.get(symbol)?;
+    let (object, symbol) = if item.local { (object, symbol) } else { *globals.get(&item.name)? };
+    let NativeSymbolDefinition::Section(section, _) = objects[object].symbols[symbol].definition else { return None; };
+    (objects[object].sections.get(section)?.kind == NativeSectionKind::Text).then_some((object, symbol))
+}
+
+/// Shrink `call`/`tail` pairs marked `R_RISCV_RELAX` that reach their target with one `jal`,
+/// repeating until no more fit. `place` lays out the objects and `target` gives the farthest
+/// address a call may be patched to, or `None` to keep its pair.
+pub(crate) fn relax_calls<'a>(
+    objects: &'a [NativeObject],
+    place: impl Fn(&[NativeObject]) -> Result<ObjectLayout, String>,
+    target: impl Fn(&ObjectLayout, &[NativeObject], usize, &NativeRelocation) -> Result<Option<u64>, String>,
+) -> Result<Cow<'a, [NativeObject]>, String> {
+    let is_site = |relocation: &NativeRelocation| relocation.relax
+        && matches!(relocation.kind, object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT);
+    let mut objects = Cow::Borrowed(objects);
+    while objects.iter().any(|object| object.relocations.iter().any(is_site)) {
+        let layout = place(&objects)?;
+        // Deleting bytes never moves a target away, except through an aligned section's padding.
+        let margin = i128::from(layout.alignments[0]);
+        let mut sites = vec![Vec::new(); objects.len()];
+        for (object_index, object) in objects.iter().enumerate() {
+            for (index, relocation) in object.relocations.iter().enumerate().filter(|(_, r)| is_site(r)) {
+                let Some(target) = target(&layout, &objects, object_index, relocation)? else { continue; };
+                let &(group, offset) = layout.locations[object_index].get(relocation.section)
+                    .ok_or("Object link: relocation has an invalid section")?;
+                let address = i128::from(layout.bases[group]) + i128::from(offset) + i128::from(relocation.offset);
+                let distance = i128::from(target) - address;
+                if distance & 1 == 0 && (-(1 << 20) + margin..(1 << 20) - margin).contains(&distance) {
+                    sites[object_index].push(index);
+                }
+            }
+        }
+        if sites.iter().all(Vec::is_empty) {
+            break;
+        }
+        for (object, sites) in objects.to_mut().iter_mut().zip(&sites) {
+            shrink_calls(object, sites)?;
+        }
+    }
+    Ok(objects)
+}
+
 /// Link standard RV64 LP64D relocatable objects using the project's native ELF writer.
 pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
     if objects.is_empty() { return Err("Object link: no input objects".to_string()); }
-    let objects = apply_alignment(objects)?;
-    let objects: &[NativeObject] = &objects;
     let globals = defined_globals(objects)?;
+    let has_start = globals.contains_key("_start");
+    let main = globals.get("main").copied();
+    if !has_start && main.is_none() {
+        return Err("Object link: executable requires '_start' or 'main'".to_string());
+    }
+    let prefix = if has_start { Vec::new() } else { c_entry_stub() };
+    // Shorten relaxable calls while alignment still has its worst-case padding, then trim it.
+    let relaxed = relax_calls(objects,
+        |objects| ObjectLayout::build(objects, &prefix, 0x11000, BssPlacement::ZeroFillTail),
+        |layout, objects, object, relocation| match code_definition(objects, &globals, object, relocation.symbol) {
+            Some((object, symbol)) => Ok(layout.local_address(objects, object, symbol)?.checked_add_signed(relocation.addend)),
+            None => Ok(None),
+        })?;
+    let aligned = apply_alignment(&relaxed)?;
+    let objects: &[NativeObject] = &aligned;
     if objects.iter().any(|object| object.sections.iter().any(|section| section.kind == NativeSectionKind::LinkWarning)) {
         for (symbol, provider) in super::static_archive::referenced_global_providers(objects)? {
             let section_name = format!(".gnu.warning.{symbol}");
@@ -225,12 +287,6 @@ pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
             }
         }
     }
-    let has_start = globals.contains_key("_start");
-    let main = globals.get("main").copied();
-    if !has_start && main.is_none() {
-        return Err("Object link: executable requires '_start' or 'main'".to_string());
-    }
-    let prefix = if has_start { Vec::new() } else { c_entry_stub() };
     let mut layout = ObjectLayout::build(objects, &prefix, 0x11000, BssPlacement::ZeroFillTail)?;
     let data_base = layout.bases[2];
     let init_array = if let Some((start, end)) = layout.init_array_offsets {
@@ -336,7 +392,7 @@ pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
     } else {
         let (object, symbol) = main.ok_or("Object link: main disappeared")?;
         let main_address = layout.local_address(objects, object, symbol)?;
-        let call = NativeRelocation { section: 0, offset: C_ENTRY_CALL_OFFSET as u64, symbol: 0, kind: object::elf::R_RISCV_CALL, addend: 0 };
+        let call = NativeRelocation { section: 0, offset: C_ENTRY_CALL_OFFSET as u64, symbol: 0, kind: object::elf::R_RISCV_CALL, addend: 0, relax: false };
         let text_base = layout.bases[0];
         patch_relocation(&mut layout.groups[0], C_ENTRY_CALL_OFFSET, &call,
             i128::from(main_address) - i128::from(text_base + C_ENTRY_CALL_OFFSET as u64))?;
@@ -522,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn object_norelax_and_extern_calls_stay_relocatable_pairs() {
+    fn object_norelax_calls_stay_pairs_while_extern_calls_shorten_at_link_time() {
         // `helper` starts with an AUIPC, so its label must not be mistaken for a %pcrel_lo anchor.
         let entry = assemble(
             ".data\n.extern ext\nvalue:\n .word 42\n.text\n_start:\n .option norelax\n call helper\n\
@@ -535,17 +591,60 @@ mod tests {
         let text = elf.segments().find(|segment| {
             matches!(segment.flags(), SegmentFlags::Elf { p_flags, .. } if p_flags.contains(object::elf::PF_X))
         }).unwrap();
-        let words: Vec<_> = text.data().unwrap().chunks_exact(4)
-            .map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
-        let pair_target = |index: usize| {
-            assert_eq!(words[index] & 0x7f, 0x17, "expected auipc at word {index}");
-            assert_eq!(words[index + 1] & 0x7f, 0x67, "expected jalr at word {}", index + 1);
-            (text.address() + 4 * index as u64)
-                .wrapping_add((words[index] & 0xffff_f000) as i32 as u64)
-                .wrapping_add((words[index + 1] as i32 >> 20) as u64)
-        };
-        assert_eq!(pair_target(0), text.address() + 16);
-        assert_eq!(pair_target(2), text.address() + 28);
+        let words = instruction_words(text.data().unwrap());
+        assert_eq!(words[0] & 0x7f, 0x17, "norelax keeps auipc");
+        assert_eq!(words[1] & 0x7f, 0x67, "norelax keeps jalr");
+        let pair_target = (text.address()).wrapping_add((words[0] & 0xffff_f000) as i32 as u64)
+            .wrapping_add((words[1] as i32 >> 20) as u64);
+        assert_eq!(pair_target, text.address() + 12);
+        assert_eq!(words[2] & 0xfff, 0x0ef, "the extern call becomes jal ra");
+        assert_eq!(jal_target(text.address() + 8, words[2]), text.address() + 24);
+    }
+
+    fn instruction_words(bytes: &[u8]) -> Vec<u32> {
+        bytes.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect()
+    }
+
+    fn jal_target(address: u64, word: u32) -> u64 {
+        let immediate = ((word >> 31) << 20) | (((word >> 12) & 0xff) << 12) | (((word >> 20) & 1) << 11)
+            | (((word >> 21) & 0x3ff) << 1);
+        address.wrapping_add_signed(i64::from((immediate as i32) << 11 >> 11))
+    }
+
+    #[test]
+    fn link_relaxation_keeps_branches_and_alignment_correct() {
+        let entry = assemble(
+            ".text\n_start:\n beq x0, x0, after\n call ext\n .align 3\nafter:\n call ext\n j _start\n",
+            &["_start"],
+        );
+        assert!(entry.relocations.iter().any(|r| r.kind == object::elf::R_RISCV_ALIGN && r.addend == 4));
+        assert_eq!(entry.relocations.iter().filter(|r| r.kind == object::elf::R_RISCV_CALL_PLT && r.relax).count(), 2);
+        let ext = assemble(".text\next:\n ret\n", &["ext"]);
+        let output = link_objects(&[entry, ext]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let (base, text) = segment_bytes(&elf, object::elf::PF_X);
+        let words = instruction_words(&text);
+        // beq +8, jal ext, jal ext (aligned at base + 8), j _start, ext: ret
+        assert_eq!(words.len(), 5);
+        assert_eq!(words[0], 0x0000_0463);
+        assert_eq!((words[1] & 0xfff, jal_target(base + 4, words[1])), (0x0ef, base + 16));
+        assert_eq!((words[2] & 0xfff, jal_target(base + 8, words[2])), (0x0ef, base + 16));
+        assert_eq!((words[3] & 0xfff, jal_target(base + 12, words[3])), (0x06f, base));
+    }
+
+    #[test]
+    fn link_relaxation_keeps_pairs_that_literal_offsets_cross() {
+        let entry = assemble(
+            ".text\n_start:\n beq x0, x0, 12\n call ext\n call ext\n ret\n", &["_start"],
+        );
+        assert_eq!(entry.relocations.iter().filter(|r| r.relax).count(), 1);
+        let ext = assemble(".text\next:\n ret\n", &["ext"]);
+        let output = link_objects(&[entry, ext]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let (_, text) = segment_bytes(&elf, object::elf::PF_X);
+        let words = instruction_words(&text);
+        assert_eq!(words[1] & 0x7f, 0x17, "the crossed pair is kept");
+        assert_eq!(words[3] & 0xfff, 0x0ef, "the other call is shortened");
     }
 
     #[test]
@@ -678,27 +777,28 @@ mod tests {
         let relocations: Vec<_> = entry.relocations.iter().filter(|r| r.symbol == index)
             .map(|r| r.kind).collect();
         assert_eq!(relocations, [
-            object::elf::R_RISCV_PCREL_HI20, object::elf::R_RISCV_PCREL_HI20,
+            object::elf::R_RISCV_CALL_PLT, object::elf::R_RISCV_CALL_PLT,
             object::elf::R_RISCV_JAL, object::elf::R_RISCV_BRANCH,
         ]);
 
-        let call_jalr = |objects: &[NativeObject]| {
+        // The first `call` relaxes to `jal`, so the weak target still resolves at link time.
+        let first_call = |objects: &[NativeObject]| {
             let bytes = link_objects(objects).unwrap();
             let elf = object::File::parse(bytes.as_slice()).unwrap();
             let word = elf.segments().find_map(|segment|
-                segment.data_range(elf.entry() + 4, 4).unwrap()
+                segment.data_range(elf.entry(), 4).unwrap()
             ).unwrap();
             u32::from_le_bytes(word.try_into().unwrap())
         };
         let strong = assemble(".text\nhook:\n li a0, 42\n ret\n", &["hook"]);
-        assert_eq!(call_jalr(std::slice::from_ref(&entry)), 0x0180_80e7); // hook at entry + 24
-        assert_eq!(call_jalr(&[entry.clone(), strong.clone()]), 0x0240_80e7); // hook at entry + 36
-        assert_eq!(call_jalr(&[strong, entry]), 0xff80_80e7); // hook at entry - 8
+        assert_eq!(first_call(std::slice::from_ref(&entry)), 0x0100_00ef); // hook at entry + 16
+        assert_eq!(first_call(&[entry.clone(), strong.clone()]), 0x01c0_00ef); // hook at entry + 28
+        assert_eq!(first_call(&[strong, entry]), 0xff9f_f0ef); // hook at entry - 8
     }
 
     #[test]
     fn object_relocation_checks_bounds_and_signed_immediate_edges() {
-        let relocation = NativeRelocation { section: 0, offset: 0, symbol: 0, kind: object::elf::R_RISCV_JAL, addend: 0 };
+        let relocation = NativeRelocation { section: 0, offset: 0, symbol: 0, kind: object::elf::R_RISCV_JAL, addend: 0, relax: false };
         let mut bytes = vec![0x6f, 0, 0, 0];
         patch_relocation(&mut bytes, 0, &relocation, 1048574).unwrap();
         assert!(patch_relocation(&mut bytes, 0, &relocation, 1048576).is_err());
@@ -716,13 +816,13 @@ mod tests {
             (jump, 0xa001, 0x2aa, 0xa46d), (branch, 0xc101, 254, 0xcd7d), (branch, 0xe181, -256, 0xf181),
             (branch, 0xc081, 0xaa, 0xc4cd),
         ] {
-            let relocation = NativeRelocation { section: 0, offset: 0, symbol: 0, kind, addend: 0 };
+            let relocation = NativeRelocation { section: 0, offset: 0, symbol: 0, kind, addend: 0, relax: false };
             let mut bytes = base.to_le_bytes();
             patch_relocation(&mut bytes, 0, &relocation, value).unwrap();
             assert_eq!(u16::from_le_bytes(bytes), expected, "{value}");
         }
         for (kind, value) in [(jump, 2048), (jump, -2050), (branch, 256), (branch, -258), (branch, 3)] {
-            let relocation = NativeRelocation { section: 0, offset: 0, symbol: 0, kind, addend: 0 };
+            let relocation = NativeRelocation { section: 0, offset: 0, symbol: 0, kind, addend: 0, relax: false };
             assert!(patch_relocation(&mut [0x01, 0xa0], 0, &relocation, value).is_err(), "{value}");
         }
     }
@@ -752,7 +852,7 @@ mod tests {
         let label = |name: &str| object.symbols.iter().position(|symbol| symbol.name == name).unwrap();
         let (first, second) = (label("first"), label("second"));
         for (symbol, kind) in [(second, object::elf::R_RISCV_ADD32), (first, object::elf::R_RISCV_SUB32)] {
-            object.relocations.push(NativeRelocation { section: data, offset: 8, symbol, kind, addend: 0 });
+            object.relocations.push(NativeRelocation { section: data, offset: 8, symbol, kind, addend: 0, relax: false });
         }
         let output = link_objects(&[object.clone()]).unwrap();
         let elf = object::File::parse(output.as_slice()).unwrap();
