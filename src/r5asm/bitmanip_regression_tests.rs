@@ -116,49 +116,49 @@ fn bitmanip_rev8_round_trips_without_serializing_fixed_immediate() {
         assert_eq!(rendered, source);
         assert_eq!(first_word(&rendered, width), first_word(source, width));
     }
+}
 
-    #[test]
-    fn bitmanip_th_rev_round_trips_with_same_word_on_rv32_and_rv64() {
-        let source = "th.rev x28, x29";
-        let options = ".option arch, +xtheadba, +xtheadbb\n.option arch, -xtheadba, -xtheadbb\n.option arch, +xtheadbb\n";
-        for width in [32, 64] {
-            let mut config = CodeGenConfiguration::default();
-            config.set_build_target(width / 8);
-            let instructions = Instruction::from_string(source, &mut config).unwrap();
-            assert_eq!(instructions.len(), 1);
-            let rendered = instructions[0].generate_code_string();
-            assert_eq!(rendered, source);
-            let word = first_word_of_program(&format!("{options}.text\n_start:\n{rendered}\n"), width).unwrap();
-            assert_eq!(word, 0x820e9e0b, "RV{width}");
-        }
+#[test]
+fn bitmanip_th_rev_round_trips_with_same_word_on_rv32_and_rv64() {
+    let source = "th.rev x28, x29";
+    let options = ".option arch, +xtheadba, +xtheadbb\n.option arch, -xtheadba, -xtheadbb\n.option arch, +xtheadbb\n";
+    for width in [32, 64] {
+        let mut config = CodeGenConfiguration::default();
+        config.set_build_target(width / 8);
+        let instructions = Instruction::from_string(source, &mut config).unwrap();
+        assert_eq!(instructions.len(), 1);
+        let rendered = instructions[0].generate_code_string();
+        assert_eq!(rendered, source);
+        let word = first_word_of_program(&format!("{options}.text\n_start:\n{rendered}\n"), width).unwrap();
+        assert_eq!(word, 0x820e9e0b, "RV{width}");
     }
+}
 
-    #[test]
-    fn bitmanip_th_rev_requires_explicit_whole_file_xtheadbb() {
-        for width in [32, 64] {
-            for options in [
-                "",
-                ".option arch, +xtheadba, +zbb\n",
-                ".option arch, +xtheadbb\n.option arch, -xtheadbb\n",
-            ] {
-                let input = format!("{options}.text\n_start:\nth.rev x28, x29\n");
-                let error = first_word_of_program(&input, width).unwrap_err();
-                assert!(format!("{error:?}").contains("and .option arch, +xtheadbb"), "{error:?}");
-            }
-            let error = first_word_of_program(".text\n.option arch, +xtheadbb\nth.rev x28, x29\n", width)
-                .unwrap_err();
-            assert!(format!("{error:?}").contains("XTheadBb is a whole-file option"), "{error:?}");
+#[test]
+fn bitmanip_th_rev_requires_explicit_whole_file_xtheadbb() {
+    for width in [32, 64] {
+        for options in [
+            "",
+            ".option arch, +xtheadba, +zbb\n",
+            ".option arch, +xtheadbb\n.option arch, -xtheadbb\n",
+        ] {
+            let input = format!("{options}.text\n_start:\nth.rev x28, x29\n");
+            let error = first_word_of_program(&input, width).unwrap_err();
+            assert!(format!("{error:?}").contains("and .option arch, +xtheadbb"), "{error:?}");
         }
-    }
-
-    #[test]
-    fn bitmanip_th_rev_rejects_malformed_operands() {
-        let options = ".option arch, +xtheadbb\n.text\n_start:\n";
-        for source in ["th.rev x28", "th.rev x28, x29, x0", "th.rev x28, x29, 0", "th.revw x28, x29"] {
-            assert!(first_word_of_program(&format!("{options}{source}\n"), 64).is_err(), "{source}");
-        }
-        let error = first_word_of_program(".option arch, +xtheadbb\n.text\n_start:\nth.rev x28, fa0\n", 64)
+        let error = first_word_of_program(".text\n.option arch, +xtheadbb\nth.rev x28, x29\n", width)
             .unwrap_err();
-        assert!(format!("{error:?}").contains("requires two integer registers"), "{error:?}");
+        assert!(format!("{error:?}").contains("XTheadBb is a whole-file option"), "{error:?}");
     }
+}
+
+#[test]
+fn bitmanip_th_rev_rejects_malformed_operands() {
+    let options = ".option arch, +xtheadbb\n.text\n_start:\n";
+    for source in ["th.rev x28", "th.rev x28, x29, x0", "th.rev x28, x29, 0", "th.revw x28, x29"] {
+        assert!(first_word_of_program(&format!("{options}{source}\n"), 64).is_err(), "{source}");
+    }
+    let error = first_word_of_program(".option arch, +xtheadbb\n.text\n_start:\nth.rev x28, fa0\n", 64)
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("requires two integer registers"), "{error:?}");
 }
