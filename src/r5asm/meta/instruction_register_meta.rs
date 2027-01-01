@@ -14,9 +14,7 @@ impl InstructionRegisterMeta {
     pub fn get_changed_registers(inc:&Instruction) -> Vec<String> {
         let inc_name = inc.get_name();
 
-        let db = Self::to_typed_vec();
-        let inc_record = db.iter()
-                .find(|record| record.get_instruction_name().to_lowercase() == inc_name.to_lowercase());
+        let inc_record = INSTRUCTION_REGISTER_INDEXED_DB.get_by_key(&inc_name.to_lowercase());
         if let Some(record) = inc_record {
             let mut changed_regs = Vec::default();
             
