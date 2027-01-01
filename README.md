@@ -12,6 +12,7 @@ Current crate version: **0.9.0**
 
 The current codebase includes the following updates and fixes:
 
+- **2026-12-31**: Added `htif_exit <imm>` / `htif_exit <reg>` macros that end bare-metal HTIF programs with the given exit code on RV32 and RV64.
 - **2026-12-27**: Refreshed the instruction audit against source and the official
   RISC-V 2026-01-20 ISA corpus. Current coverage includes `Q`, `H`, the
   RV32 scalar-crypto forms, extended atomics/CMO/CFI/hint families, and the
@@ -603,6 +604,15 @@ Controls ELF output such as virtual address layout, opt-in bare-metal HTIF symbo
 When `enable_htif` (or `htif` in `[linker]`) is set to `true`:
 - Missing `tohost` and `fromhost` 8-byte zero-initialized objects are automatically appended to `.data` with 64-byte alignment (existing `.data` definitions are preserved without duplication).
 - Executables stay on the static `ET_EXEC` path even when `.globl` directives are present, and emit static `.symtab`, `.strtab`, and `.shstrtab` section headers for both RV64 (`ELF64`) and RV32 (`ELF32`) simulators (such as Spike and QEMU bare-metal machines).
+
+HTIF programs can end with the `htif_exit` macro:
+
+```asm
+    htif_exit 42        # immediate exit code, -2048 to 2047
+    htif_exit a0        # exit code held in a register
+```
+
+Both forms write `tohost` with two 32-bit stores (QEMU acts on the upper word), so the same sequence works on RV32 and RV64. They clobber `t0` and `t1` and need a `tohost` symbol, which HTIF linking provides. Run the ELF with Spike (`--isa` matching the XLEN) or `qemu-system-riscv{32,64} -machine spike -nographic -bios program.elf`. QEMU 10.2.0 starts at the ELF entry point; QEMU 8.2.2 jumps to `0x80000000` instead and never reaches the program.
 
 ---
 
