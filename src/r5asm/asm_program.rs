@@ -14,7 +14,7 @@ use super::code_gen_config::CodeGenConfiguration;
 use super::diagnostics;
 use super::compact_inc::get_machine_code_from_compact_inc_with_zclsd;
 use super::directive::{Directive, DirectiveName};
-use super::dynamic_structure::ELFDynamicStructure;
+use super::dynamic_structure::{ELFDynamicStructure, ELFPLTSection};
 use super::external_label::ExternalLabel;
 use super::imm::Imm;
 use super::imm_macro::ImmMacro;
@@ -75,16 +75,43 @@ enum BranchWidenAction {
 }
 
 impl AsmProgram {
+    fn apply_relaxation_option(
+        token: &str,
+        enabled: &mut bool,
+        stack: &mut Vec<bool>,
+    ) -> Result<(), AsmError> {
+        match token {
+            "relax" => *enabled = true,
+            "norelax" => *enabled = false,
+            "push" => stack.push(*enabled),
+            "pop" => {
+                *enabled = stack.pop().ok_or_else(|| AsmError::GeneralError(
+                    (file!(), line!()).into(),
+                    ".option pop without a matching .option push".to_string(),
+                ))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub (crate) fn from_pair(pair:&Pair<Rule>, config:&mut CodeGenConfiguration) -> Result<Self, AsmError> {
         let pairs = pair.to_owned().into_inner().into_iter().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
         
         let mut sections = Vec::default();
         let mut options = Vec::default();
         let mut leading_weak = Vec::new();
+        let mut relaxation_enabled = true;
+        let mut relaxation_stack = Vec::new();
 
         for (r, p) in pairs {
             match r {
                 Rule::global_option => {
+                    for param in p.clone().into_inner().filter(|p| p.as_rule() == Rule::option_directive_param) {
+                        Self::apply_relaxation_option(
+                            param.as_str(), &mut relaxation_enabled, &mut relaxation_stack,
+                        )?;
+                    }
                     let items_vec = p.into_inner()
                         .map(|x| (x.as_rule(), x))
                         .collect::<Vec<_>>();
@@ -141,7 +168,7 @@ impl AsmProgram {
                 },
                 Rule::weak_directive => leading_weak.push(Directive::from_pair(&p, config)?),
                 Rule::section => {
-                    if let Some(section) = Section::from_pair(&p, config)? {
+                    if let Some(mut section) = Section::from_pair(&p, config)? {
                         let local_vendor_option = section.get_all_items().iter()
                             .filter_map(|item| item.get_directive())
                             .filter(|directive| directive.get_name() == &DirectiveName::Option)
@@ -157,6 +184,22 @@ impl AsmProgram {
                                 (file!(), line!()).into(),
                                 format!("{extension} is a whole-file option; set it before the first section"),
                             ));
+                        }
+                        for item in section.get_all_items_mut() {
+                            if let Some(directive) = item.get_directive() {
+                                if directive.get_name() == &DirectiveName::Option {
+                                    for token in directive.get_parameters().iter()
+                                        .flat_map(|param| param.split(',').map(str::trim))
+                                    {
+                                        Self::apply_relaxation_option(
+                                            token, &mut relaxation_enabled, &mut relaxation_stack,
+                                        )?;
+                                    }
+                                }
+                            }
+                            if let Some(inc) = item.get_inc_mut() {
+                                inc.relaxation_enabled = relaxation_enabled;
+                            }
                         }
                         sections.push(section);
                     }
@@ -515,6 +558,31 @@ impl AsmProgram {
         table
     }
 
+    /// Branch targets for this build: text labels plus, when it emits a PLT, the estimated
+    /// entry addresses of `.extern` symbols so calls to them can relax.
+    fn branch_target_labels(&self, has_plt: bool) -> LabelOffsetTable {
+        let mut table = self.generate_unified_text_labels();
+        if has_plt {
+            let text_size = self.sections.iter()
+                .filter(|section| section.get_section_type() == SectionType::Text)
+                .map(Section::get_section_length).sum();
+            self.append_plt_labels(&mut table, text_size, 0);
+        }
+        table
+    }
+
+    fn append_plt_labels(&self, table: &mut LabelOffsetTable, text_end: usize, text_base: usize) {
+        let mut plt = ELFPLTSection::default();
+        plt.set_offset((0x1000 + text_end - text_base) as u64);
+        plt.set_virtual_address((text_base + plt.get_offset() as usize - 0x1000) as u64);
+        for (index, symbol) in self.get_external_symbols().into_iter().enumerate() {
+            plt.add_symbol();
+            let address = plt.get_virtual_address_of_entry(index)
+                .expect("PLT entry was just added") as usize;
+            table.add_entry(symbol.get_name().to_string(), address, table.entries().len(), "");
+        }
+    }
+
     fn has_text_align_above_page(&self) -> bool {
         self.sections
             .iter()
@@ -526,6 +594,7 @@ impl AsmProgram {
     fn simulate_text_offsets_and_labels(
         &self,
         text_base: usize,
+        has_plt: bool,
     ) -> Result<(Vec<Vec<usize>>, LabelOffsetTable), AsmError> {
         let mut table = LabelOffsetTable::default();
         let mut per_section_offsets = Vec::new();
@@ -552,6 +621,9 @@ impl AsmProgram {
                     .ok_or_else(Section::address_overflow)?;
             }
             per_section_offsets.push(offsets);
+        }
+        if has_plt {
+            self.append_plt_labels(&mut table, cursor, text_base);
         }
         Ok((per_section_offsets, table))
     }
@@ -583,6 +655,7 @@ impl AsmProgram {
         hi.set_r0_value(base_reg);
         hi.set_imm_value(label);
         hi.rel_fun = Some("%pcrel_hi".to_string());
+        hi.relaxation_enabled = inc.relaxation_enabled;
 
         let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
         let mut lo = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
@@ -590,6 +663,7 @@ impl AsmProgram {
         lo.set_r1_value(base_reg);
         lo.set_imm_value(label);
         lo.rel_fun = Some("%pcrel_lo".to_string());
+        lo.relaxation_enabled = inc.relaxation_enabled;
 
         Ok(vec![
             SectionItem2::new(0, SectionItem::Instruction(hi)),
@@ -611,18 +685,20 @@ impl AsmProgram {
                     ".weak requires relocatable object output".to_string(),
                 ));
             }
-            self.second_round_inner(config, optimize_compact, &HashSet::new())
+            self.second_round_inner(config, optimize_compact, &HashSet::new(), true)
         })
     }
 
     pub(crate) fn second_round_for_object(
         &mut self, config: &mut CodeGenConfiguration, weak_symbols: &HashSet<&str>,
     ) -> Result<(), AsmError> {
-        diagnostics::phase("expand_relax", || self.second_round_inner(config, false, weak_symbols))
+        // Objects have no PLT: calls to external symbols must stay relocatable pairs.
+        diagnostics::phase("expand_relax", || self.second_round_inner(config, false, weak_symbols, false))
     }
 
     fn second_round_inner(
         &mut self, config: &mut CodeGenConfiguration, optimize_compact: bool, weak_symbols: &HashSet<&str>,
+        has_plt: bool,
     ) -> Result<(), AsmError> {
         if config.get_linker_config().get_enable_htif() {
             self.validate_htif_compatibility(config)?;
@@ -648,6 +724,22 @@ impl AsmProgram {
                 for mut item in old_items {
                     Self::replace_equ(&mut item, &equals, config)?;
 
+                    if let Some(inc) = item.get_inc() {
+                        if !inc.relaxation_enabled && inc.name.eq_ignore_ascii_case("jal") {
+                            if let Some(scratch) = inc.far_jump_scratch.as_deref() {
+                                let rd = inc.get_r0().map(String::as_str).unwrap_or("x0");
+                                let replacements = Instruction::expand_far_literal_jump(
+                                    rd, scratch, inc.imm_to_i64()?, "call/tail",
+                                )?;
+                                new_item_list.extend(replacements.into_iter().map(|mut inc| {
+                                    inc.relaxation_enabled = false;
+                                    SectionItem2::new(0, SectionItem::Instruction(inc))
+                                }));
+                                continue;
+                            }
+                        }
+                    }
+
                     if item.is_pseodu_inc() {
                         let new_items = Self::get_inc_from_pseduo(&item)?;
                         new_item_list.extend(new_items);
@@ -669,9 +761,8 @@ impl AsmProgram {
         }
         self.update_all_section_offsets_with_text_base(0)?;
 
-        // Optimistically lower internal symbolic `call` / `tail` across the unified `.text` layout
-        // into 1-instruction `jal` (which the fixed-point pass below widens to `auipc + jalr` if > ±1 MiB).
-        let initial_text_labels = self.generate_unified_text_labels();
+        // Start relaxable calls at minimum size; the fixed-point pass widens out-of-range targets.
+        let initial_text_labels = self.branch_target_labels(has_plt);
         for section in self.sections.iter_mut() {
             if section.get_section_type() == SectionType::Text {
                 let old_items = std::mem::take(section.get_all_items_mut());
@@ -736,9 +827,9 @@ impl AsmProgram {
         // Resolve symbolic branches and jumps across the unified `.text` section sequence,
         // then run a monotonic fixed-point widening pass for both > ±1 MiB `jal` and RVC range overflow.
         let simulate_va = scripted || self.has_text_align_above_page();
-        let initial_labels = self.generate_unified_text_labels();
+        let initial_labels = self.branch_target_labels(has_plt);
         let initial_va_sim = if simulate_va {
-            Some(self.simulate_text_offsets_and_labels(va_text_base)?)
+            Some(self.simulate_text_offsets_and_labels(va_text_base, has_plt)?)
         } else {
             None
         };
@@ -818,9 +909,9 @@ impl AsmProgram {
 
         loop {
             self.update_all_section_offsets_with_text_base(0)?;
-            let stabilized_labels = self.generate_unified_text_labels();
+            let stabilized_labels = self.branch_target_labels(has_plt);
             let va_sim = if simulate_va {
-                Some(self.simulate_text_offsets_and_labels(va_text_base)?)
+                Some(self.simulate_text_offsets_and_labels(va_text_base, has_plt)?)
             } else {
                 None
             };
@@ -1183,6 +1274,7 @@ impl AsmProgram {
                         }
                         r.symbolic_branch_target = Some(label);
                         r.far_jump_scratch = inc.far_jump_scratch.clone();
+                        r.relaxation_enabled = inc.relaxation_enabled;
                         r.set_imm_value(&offset.to_string());
                         r.set_virtual_address(offset as u32);
                         Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r))])
@@ -1218,72 +1310,32 @@ impl AsmProgram {
         let inc = item.get_inc().unwrap();
         let current_offset = item.get_offset();
         match inc.name.to_lowercase().as_str() {
-            "call" => {
-                if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    let weak = weak_symbols.contains(label.as_str());
-                    if !weak && label_offset
-                        .get_single_label_offset_checked(&label, Some(current_offset))?
-                        .is_some()
-                    {
-                        let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("jal")?;
-                        let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                        r.set_r0_value("ra");
-                        r.set_imm_value(&label);
-                        Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r))])
-                    } else {
-                        // External or snippet-parameter label: emit `auipc ra + jalr ra`
-                        let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
-                        let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                        r.r0_name = Some("ra".to_string());
-                        r.set_imm(Some(label.as_str().into()));
-                        r.rel_fun = Some("%pcrel_hi".to_string());
-
-                        let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
-                        let mut r2 = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
-                        r2.r0_name = Some("ra".to_string());
-                        r2.r1_name = Some("ra".to_string());
-                        r2.set_imm(Some(label.into()));
-                        r2.rel_fun = Some(if weak { "%pcrel_lo_la" } else { "%pcrel_lo" }.to_string());
-                        Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r)), SectionItem2::new(0, SectionItem::Instruction(r2))])
-                    }
-                } else {
-                    Err(AsmError::GeneralError((file!(), line!()).into(), "cannot find imm value in the instruction".to_string()))
+            "call" | "tail" => {
+                let label = inc.get_imm().and_then(|imm| imm.get_value()).ok_or_else(||
+                    AsmError::GeneralError((file!(), line!()).into(),
+                        "cannot find imm value in call/tail instruction".to_string()))?;
+                let is_tail = inc.name.eq_ignore_ascii_case("tail");
+                let weak = weak_symbols.contains(label.as_str());
+                let (name, kind) = Instruction::get_inc_and_inc_type("jal")?;
+                let mut jump = Instruction::new(name, kind, BasicInstructionExtensions::BaseIntegerInstructions);
+                jump.set_r0_value(if is_tail { "x0" } else { "ra" });
+                jump.set_imm_value(&label);
+                jump.far_jump_scratch = Some(if is_tail { "x6" } else { "ra" }.to_string());
+                jump.relaxation_enabled = inc.relaxation_enabled;
+                if inc.relaxation_enabled && !weak && label_offset
+                    .get_single_label_offset_checked(&label, Some(current_offset))?.is_some()
+                {
+                    return Ok(vec![SectionItem2::new(0, SectionItem::Instruction(jump))]);
                 }
-            }
-            "tail" => {
-                if let Some(label) = inc.get_imm().and_then(|x| x.get_value()) {
-                    let weak = weak_symbols.contains(label.as_str());
-                    if !weak && label_offset
-                        .get_single_label_offset_checked(&label, Some(current_offset))?
-                        .is_some()
-                    {
-                        let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("jal")?;
-                        let mut r = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                        r.set_r0_value("x0");
-                        r.set_imm_value(&label);
-                        r.far_jump_scratch = Some("x6".to_string());
-                        Ok(vec![SectionItem2::new(0, SectionItem::Instruction(r))])
-                    } else {
-                        let (inc_name, inc_type) = Instruction::get_inc_and_inc_type("auipc")?;
-                        let mut hi = Instruction::new(inc_name, inc_type, BasicInstructionExtensions::BaseIntegerInstructions);
-                        hi.r0_name = Some("x6".to_string());
-                        hi.set_imm(Some(label.as_str().into()));
-                        hi.rel_fun = Some("%pcrel_hi".to_string());
-
-                        let (inc_name2, inc_type2) = Instruction::get_inc_and_inc_type("jalr")?;
-                        let mut lo = Instruction::new(inc_name2, inc_type2, BasicInstructionExtensions::BaseIntegerInstructions);
-                        lo.r0_name = Some("x0".to_string());
-                        lo.r1_name = Some("x6".to_string());
-                        lo.set_imm(Some(label.into()));
-                        lo.rel_fun = Some(if weak { "%pcrel_lo_la" } else { "%pcrel_lo" }.to_string());
-                        Ok(vec![
-                            SectionItem2::new(0, SectionItem::Instruction(hi)),
-                            SectionItem2::new(0, SectionItem::Instruction(lo)),
-                        ])
+                // External, weak or `.option norelax` targets keep the `auipc` + `jalr` pair.
+                let mut pair = Self::expand_jal_to_far_pair(&jump, &label)?;
+                if weak {
+                    // The linker may bind a weak symbol elsewhere, so the low half names the symbol.
+                    if let Some(low) = pair[1].get_inc_mut() {
+                        low.rel_fun = Some("%pcrel_lo_la".to_string());
                     }
-                } else {
-                    Err(AsmError::GeneralError((file!(), line!()).into(), "cannot find imm value in tail instruction".to_string()))
                 }
+                Ok(pair)
             }
             _ => {
                 error_string(String::new());
@@ -1454,19 +1506,37 @@ impl AsmProgram {
             for inc in section.get_all_items_mut().iter_mut().filter(|x| x.is_inc()) {
                 let source = inc.get_source().cloned();
                 let current_offset = inc.get_offset();
-                let symbolic_disp = inc
+                let symbolic_target = inc
                     .get_inc()
                     .and_then(|i| i.symbolic_branch_target.as_ref())
-                    .and_then(|sym| text_labels.get_offset(sym, current_offset, None))
-                    .map(|target_va| target_va as i128 - current_offset as i128);
-                if let Some(disp) = symbolic_disp {
+                    .map(|sym| {
+                        let external = external_symbols.iter().find(|symbol| symbol.get_name() == sym);
+                        let address = if let Some(symbol) = external {
+                            symbol.get_value().get_address().map(|address| address as usize)
+                        } else {
+                            text_labels.get_offset(sym, current_offset, None)
+                        };
+                        (sym.clone(), address, external.is_some())
+                    });
+                if let Some((symbol, address, external)) = symbolic_target {
+                    let address = address.ok_or_else(|| AsmError::NoFound(
+                        (file!(), line!()).into(), format!("cannot resolve branch target '{symbol}'"),
+                    ))?;
+                    let disp = address as i128 - current_offset as i128;
                     if let Some(instruction) = inc.get_inc_mut() {
                         if scripted {
                             diagnostics::at_source(source.clone(), || instruction.check_layout_branch(disp))?;
                         }
                         let disp = disp as i64;
+                        if external && !Instruction::is_within_1m(disp) {
+                            return Err(AsmError::ConversionFailed((file!(), line!()).into(),
+                                format!("PLT entry for '{symbol}' is out of JAL range")));
+                        }
                         instruction.set_imm_value(&disp.to_string());
                         instruction.set_virtual_address(disp as u32);
+                        if external {
+                            instruction.set_external_label(symbol);
+                        }
                     }
                     core_utils::diagnostics::event_with_source(core_utils::diagnostics::EventKind::Layout, "instruction address bound", source, || {
                         core_utils::diagnostics::details_object([("offset", current_offset.into()), ("value", (disp as i64).into())])

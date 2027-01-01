@@ -63,10 +63,20 @@ The current codebase includes the following updates and fixes:
 
 ### Linker relaxation
 
-Symbolic `call` and `tail` across `.text` sections use a single `jal` when
+Relaxation is enabled by default. Symbolic `call` and `tail`, including calls
+across `.text` sections and to external PLT entries, use a single `jal` when
 reachable and an `auipc`/`jalr` pair otherwise. The fixed-point layout also
 widens automatically compressed branches and jumps when their targets move
 out of range. PLT stubs always retain fixed-width instructions.
+
+Use `.option norelax` to retain two-instruction `call`/`tail` sequences,
+including literal-offset forms; `.option relax` re-enables relaxation.
+These directives apply in source order across sections, and `.option push` /
+`.option pop` save and restore the relaxation state. An unmatched pop is an error.
+This does not disable independent assembler compression. Relocatable objects
+follow the same directives for calls within one source file; calls between
+separately assembled objects are not relaxed yet. Hand-written
+`auipc`/`jalr` pairs are never folded.
 
 RV64 relocatable objects accept `.weak symbol[, ...]`. The static object
 linker uses a strong definition when present and resolves an undefined weak

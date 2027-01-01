@@ -10,7 +10,9 @@ pub struct CodeOption {
     explicit: ExtSet,
     effective: ExtSet,
     ever_enabled: ExtSet,   // for .riscv.attributes at the end
-    relax: bool,
+    #[getter(skip)]
+    #[setter(skip)]
+    relax: Option<bool>,
     pic: bool,
     zcmt_text_words: bool,
     zilsd_enabled: bool,
@@ -31,6 +33,14 @@ pub struct CodeOption {
 }
 
 impl CodeOption {
+    pub fn get_relax(&self) -> bool {
+        self.relax.unwrap_or(true)
+    }
+
+    pub fn set_relax(&mut self, enabled: bool) {
+        self.relax = Some(enabled);
+    }
+
     /// Apply one "+zba" / "-v" token. Does not recompute `effective`.
     pub fn apply_arch_ext(&mut self, tok: &str) {
         let add = tok.starts_with('+');
@@ -186,7 +196,7 @@ impl CodeOption {
             explicit: ExtSet::default(),
             effective: ExtSet::default(),
             ever_enabled: ExtSet::default(),
-            relax: false,
+            relax: None,
             pic: false,
             zcmt_text_words: false,
             zilsd_enabled: false,
@@ -212,7 +222,7 @@ impl Display for CodeOption {
         };
         
         write!(f, "explicit: {}, effective: {}, ever_enabled: {}, relax: {}, pic: {}, operation: {operation}", 
-            self.explicit, self.effective, self.ever_enabled, self.relax, self.pic)
+            self.explicit, self.effective, self.ever_enabled, self.get_relax(), self.pic)
     }
 }
 
@@ -236,7 +246,7 @@ impl Add for CodeOption {
                 }
             }
         }
-        result.relax |= other.relax;
+        result.relax = other.relax.or(result.relax);
         result.pic |= other.pic;
         result.zcmt_text_words |= other.zcmt_text_words;
         result.zilsd_enabled |= other.zilsd_enabled;
