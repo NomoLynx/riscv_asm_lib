@@ -283,7 +283,12 @@ pub fn compile_relocatable(
                                     let source = instruction.get_r1().cloned()
                                         .ok_or_else(|| object_error("PC-relative low relocation has no base register"))?;
                                     // A generated %pcrel_lo_la operand names the target, not an anchor.
-                                    let explicit_anchor = instruction.rel_fun.as_deref() == Some("%pcrel_lo")
+                                    // So does a generated call pair's `jalr`; only source-written
+                                    // indirect operands can name an AUIPC anchor.
+                                    let generated_call = instruction.get_instruction_name() == "jalr"
+                                        && !instruction.indirect_low_anchor;
+                                    let explicit_anchor = !generated_call
+                                        && instruction.rel_fun.as_deref() == Some("%pcrel_lo")
                                         && symbol_indices.get(&name).is_some_and(|&index| {
                                             matches!(result.symbols[index].definition,
                                                 NativeSymbolDefinition::Section(section, position)

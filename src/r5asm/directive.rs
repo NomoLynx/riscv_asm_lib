@@ -58,7 +58,7 @@ impl DirectiveName {
             ".align" => DirectiveName::Align,
             ".file" => DirectiveName::File,
             ".local" => DirectiveName::Local,
-            ".globl" => DirectiveName::Globl,
+            ".globl" | ".global" => DirectiveName::Globl,
             ".weak" => DirectiveName::Weak,
             ".common" => DirectiveName::Common,
             ".comm" => DirectiveName::Common,

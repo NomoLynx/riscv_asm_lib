@@ -438,6 +438,33 @@ mod tests {
     }
 
     #[test]
+    fn object_norelax_and_extern_calls_stay_relocatable_pairs() {
+        // `helper` starts with an AUIPC, so its label must not be mistaken for a %pcrel_lo anchor.
+        let entry = assemble(
+            ".data\n.extern ext\nvalue:\n .word 42\n.text\n_start:\n .option norelax\n call helper\n\
+             .option relax\n call ext\nhelper:\n la a0, value\n ret\n",
+            &["_start"],
+        );
+        let ext = assemble(".text\next:\n ret\n", &["ext"]);
+        let output = link_objects(&[entry, ext]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let text = elf.segments().find(|segment| {
+            matches!(segment.flags(), SegmentFlags::Elf { p_flags, .. } if p_flags.contains(object::elf::PF_X))
+        }).unwrap();
+        let words: Vec<_> = text.data().unwrap().chunks_exact(4)
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
+        let pair_target = |index: usize| {
+            assert_eq!(words[index] & 0x7f, 0x17, "expected auipc at word {index}");
+            assert_eq!(words[index + 1] & 0x7f, 0x67, "expected jalr at word {}", index + 1);
+            (text.address() + 4 * index as u64)
+                .wrapping_add((words[index] & 0xffff_f000) as i32 as u64)
+                .wrapping_add((words[index + 1] as i32 >> 20) as u64)
+        };
+        assert_eq!(pair_target(0), text.address() + 16);
+        assert_eq!(pair_target(2), text.address() + 28);
+    }
+
+    #[test]
     fn static_object_link_merges_constructor_tables_after_regular_data() {
         use crate::r5asm::object_file::{append_init_array, write_object};
 
