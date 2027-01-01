@@ -764,7 +764,8 @@ tohost:
                 .collect();
             assert_eq!(words[5..8], tail, "register form, target {target}");
             assert_eq!(words[14..17], tail, "immediate form, target {target}");
-            assert!(build_with_htif(src, target, false).is_err(), "tohost must be missing without HTIF");
+            let error = format!("{:?}", build_with_htif(src, target, false).unwrap_err());
+            assert!(error.contains("`tohost` is not defined") && error.contains("enable_htif"), "{error}");
         }
     }
 
