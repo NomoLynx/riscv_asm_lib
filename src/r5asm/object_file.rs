@@ -53,6 +53,8 @@ pub struct NativeSymbol {
     pub kind: NativeSymbolKind,
     pub local: bool,
     pub weak: bool,
+    /// Hidden or internal ELF visibility: usable by other objects, never exported by a dynamic link.
+    pub hidden: bool,
     pub size: u64,
     pub definition: NativeSymbolDefinition,
 }
@@ -227,7 +229,7 @@ pub fn compile_relocatable(
                 result.symbols.push(NativeSymbol {
                     name: label.clone(),
                     kind: if kind == NativeSectionKind::Text { NativeSymbolKind::Function } else { NativeSymbolKind::Data },
-                    local: !weak && !exported.contains(label), weak,
+                    local: !weak && !exported.contains(label), weak, hidden: false,
                     size: label_sizes.get(label.as_str()).copied().unwrap_or(0),
                     definition: NativeSymbolDefinition::Section(index, item.get_offset() as u64),
                 });
@@ -240,7 +242,7 @@ pub fn compile_relocatable(
                 }
                 let weak = weak_symbols.contains(name.as_str());
                 result.symbols.push(NativeSymbol {
-                    name: name.clone(), kind: NativeSymbolKind::Other, local: !weak, weak,
+                    name: name.clone(), kind: NativeSymbolKind::Other, local: !weak, weak, hidden: false,
                     size: 0, definition: NativeSymbolDefinition::Absolute(value),
                 });
             }
@@ -439,7 +441,7 @@ fn add_local_symbol(
         return Err(object_error(format!("reserved relocation anchor '{name}' is already defined")));
     }
     object.symbols.push(NativeSymbol {
-        name, kind: NativeSymbolKind::Other, local: true, weak: false, size: 0,
+        name, kind: NativeSymbolKind::Other, local: true, weak: false, hidden: false, size: 0,
         definition: NativeSymbolDefinition::Section(section, offset),
     });
     Ok(())
@@ -456,7 +458,7 @@ fn ensure_symbol(
     symbols.insert(name.to_string(), index);
     object.symbols.push(NativeSymbol {
         name: name.to_string(), kind: NativeSymbolKind::Other, local: false, weak: weak_symbols.contains(name),
-        size: 0, definition: NativeSymbolDefinition::Undefined,
+        hidden: false, size: 0, definition: NativeSymbolDefinition::Undefined,
     });
     index
 }
@@ -516,7 +518,9 @@ pub fn write_object(input: &NativeObject) -> Result<Vec<u8>, String> {
                 NativeSymbolKind::Data => SymbolKind::Data,
                 NativeSymbolKind::Other => SymbolKind::Label,
             },
-            scope: if symbol.local { SymbolScope::Compilation } else { SymbolScope::Dynamic },
+            scope: if symbol.local { SymbolScope::Compilation }
+                else if symbol.hidden { SymbolScope::Linkage }
+                else { SymbolScope::Dynamic },
             weak: symbol.weak, section, flags: SymbolFlags::None,
         }));
     }
@@ -560,6 +564,14 @@ fn set_init_array_entry_size(bytes: &mut [u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn push_anchor(object: &mut NativeObject, section: usize, offset: u64) -> usize {
+    object.symbols.push(NativeSymbol {
+        name: String::new(), kind: NativeSymbolKind::Other, local: true, weak: false, hidden: false,
+        size: 0, definition: NativeSymbolDefinition::Section(section, offset),
+    });
+    object.symbols.len() - 1
+}
+
 pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
     let input = object::File::parse(bytes).map_err(object_error)?;
     if input.format() != BinaryFormat::Elf || input.architecture() != Architecture::Riscv64
@@ -575,6 +587,10 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
     let mut section_indices = HashMap::new();
     for section in input.sections() {
         let name = section.name().map_err(object_error)?;
+        // Nothing here registers unwind frames or emits PT_GNU_EH_FRAME, so call frame data is unused.
+        if name == ".eh_frame" {
+            continue;
+        }
         let kind = if let Some(symbol) = name.strip_prefix(".gnu.warning.") {
             if symbol.is_empty() || matches!(section.flags(), object::SectionFlags::Elf { sh_flags, .. }
                 if sh_flags.0 & object::elf::SHF_ALLOC.0 != 0)
@@ -622,12 +638,17 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
     let mut symbol_indices = HashMap::new();
     for symbol in input.symbols() {
         if symbol.kind() == SymbolKind::File { continue; }
+        let mut hidden = false;
         if let SymbolFlags::Elf { st_info, st_other } = symbol.flags() {
             if st_info.0 & 15 == object::elf::STT_GNU_IFUNC.0 {
                 return Err(object_error("indirect-function resolver objects are unsupported"));
             }
-            if !symbol.is_local() && st_other.0 & 3 != object::elf::STV_DEFAULT.0 {
-                return Err(object_error(format!("non-default global visibility is unsupported for '{}'", symbol.name().map_err(object_error)?)));
+            if !symbol.is_local() {
+                let visibility = st_other.0 & 3;
+                hidden = visibility == object::elf::STV_HIDDEN.0 || visibility == object::elf::STV_INTERNAL.0;
+                if !hidden && visibility != object::elf::STV_DEFAULT.0 {
+                    return Err(object_error(format!("non-default global visibility is unsupported for '{}'", symbol.name().map_err(object_error)?)));
+                }
             }
         }
         let definition = match symbol.section() {
@@ -648,7 +669,7 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
                 SymbolKind::Data => NativeSymbolKind::Data,
                 _ => NativeSymbolKind::Other,
             },
-            local: symbol.is_local(), weak: symbol.is_weak(), size: symbol.size(), definition,
+            local: symbol.is_local(), weak: symbol.is_weak(), hidden, size: symbol.size(), definition,
         });
     }
     for section in input.sections() {
@@ -667,12 +688,11 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
                 RelocationTarget::Section(index) => {
                     let section = *section_indices.get(&index)
                         .ok_or_else(|| object_error("relocation refers to an unsupported section"))?;
-                    let index = result.symbols.len();
-                    result.symbols.push(NativeSymbol {
-                        name: String::new(), kind: NativeSymbolKind::Other, local: true, weak: false,
-                        size: 0, definition: NativeSymbolDefinition::Section(section, 0),
-                    });
-                    index
+                    push_anchor(&mut result, section, 0)
+                }
+                // GNU alignment relocations name no symbol; anchor one at the padding.
+                RelocationTarget::Absolute if kind == object::elf::R_RISCV_ALIGN => {
+                    push_anchor(&mut result, *section_index, offset)
                 }
                 _ => return Err(object_error("unsupported relocation target")),
             };
@@ -687,6 +707,46 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnu_object_hidden_symbols_alignment_and_unwind_tables_are_read() {
+        let mut file = WritableObject::new(BinaryFormat::Elf, Architecture::Riscv64, Endianness::Little);
+        file.flags = FileFlags::Elf {
+            os_abi: object::elf::ELFOSABI_NONE, abi_version: 0, e_flags: object::elf::FileFlags(5),
+        };
+        let text = file.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+        file.append_section_data(text, &[0x13, 0, 0, 0, 0x01, 0, 0x82, 0x80], 8);
+        let unwind = file.add_section(Vec::new(), b".eh_frame".to_vec(), SectionKind::ReadOnlyData);
+        file.append_section_data(unwind, &[0; 8], 8);
+        let helper = file.add_symbol(Symbol {
+            name: b"helper".to_vec(), value: 0, size: 8, kind: SymbolKind::Text,
+            scope: SymbolScope::Linkage, weak: false, section: SymbolSection::Section(text), flags: SymbolFlags::None,
+        });
+        for (section, offset, kind) in [
+            (text, 0, object::elf::R_RISCV_ALIGN), (unwind, 4, object::elf::R_RISCV_32_PCREL),
+        ] {
+            file.add_relocation(section, Relocation {
+                offset, symbol: helper, addend: 6, flags: RelocationFlags::Elf { r_type: kind },
+            }).unwrap();
+        }
+        let mut bytes = file.write().unwrap();
+        // GNU as gives alignment relocations no symbol, which the writer cannot express.
+        let (start, size) = object::File::parse(&*bytes).unwrap()
+            .section_by_name(".rela.text").unwrap().file_range().unwrap();
+        for entry in bytes[start as usize..(start + size) as usize].chunks_exact_mut(24) {
+            entry[12..16].fill(0);
+        }
+        let object = read_object(&bytes).unwrap();
+        assert_eq!(object.sections.len(), 1);
+        let helper = object.symbols.iter().find(|symbol| symbol.name == "helper").unwrap();
+        assert!(helper.hidden && !helper.local);
+        let [align] = &object.relocations[..] else { panic!("{:?}", object.relocations) };
+        assert_eq!((align.kind, align.offset, align.addend), (object::elf::R_RISCV_ALIGN, 0, 6));
+        assert_eq!(object.symbols[align.symbol].definition, NativeSymbolDefinition::Section(0, 0));
+        let round_trip = read_object(&write_object(&object).unwrap()).unwrap();
+        assert!(round_trip.symbols.iter().any(|symbol| symbol.name == "helper" && symbol.hidden));
+        assert_eq!(round_trip.relocations.len(), 1);
+    }
 
     #[test]
     fn object_reader_rejects_visibility_and_resolver_semantics_it_cannot_preserve() {

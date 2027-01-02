@@ -5,10 +5,11 @@ use object::{Object, ObjectSection, ObjectSymbol};
 use super::elf_file::ElfFile;
 use super::elf_section::program_header::ProgramHeader;
 use super::object_file::{
-    NativeObject, NativeRelocation, NativeSymbolDefinition, NativeSymbolKind,
+    NativeObject, NativeRelocation, NativeSymbol, NativeSymbolDefinition, NativeSymbolKind,
 };
-use super::object_linker::{align, c_entry_stub, defined_globals, grow_zeroed, patch_relocation,
-    relocation_width, ObjectLayout, C_ENTRY_CALL_OFFSET};
+use super::object_linker::{align, c_entry_stub, defined_globals, grow_zeroed, object_label, patch_relocation,
+    relax_got_load, relocation_width, ObjectLayout, C_ENTRY_CALL_OFFSET};
+use super::section_edit::apply_alignment;
 
 const INTERPRETER: &[u8] = b"/lib/ld-linux-riscv64-lp64d.so.1\0";
 
@@ -118,7 +119,14 @@ pub fn link_dynamic(
     if soname.is_some_and(|name| name.is_empty() || name.contains(['/', '\\', '\0'])) {
         return Err("Dynamic link: SONAME must be a nonempty library filename".to_string());
     }
+    let objects = apply_alignment(objects)?;
+    let objects: &[NativeObject] = &objects;
     let globals = defined_globals(objects)?;
+    // Hidden definitions bind inside this module: they are never exported, imported or interposed.
+    let hidden: HashSet<&str> = objects.iter().flat_map(|object| &object.symbols)
+        .filter(|symbol| symbol.hidden && !symbol.local).map(|symbol| symbol.name.as_str()).collect();
+    let direct = |symbol: &NativeSymbol| symbol.local
+        || (hidden.contains(symbol.name.as_str()) && globals.contains_key(&symbol.name));
     if !shared && !globals.contains_key("main") {
         return Err("Dynamic link: an executable requires main".to_string());
     }
@@ -129,6 +137,7 @@ pub fn link_dynamic(
     let text_base = if shared { 0x1000 } else { 0x11000 };
     let mut layout = ObjectLayout::new(objects, &prefix, text_base)?;
     let mut dynamic_names: BTreeMap<String, (NativeSymbolKind, bool)> = globals.iter()
+        .filter(|(name, _)| !hidden.contains(name.as_str()))
         .map(|(name, &(object, symbol))| {
             let symbol = &objects[object].symbols[symbol];
             (name.clone(), (symbol.kind, symbol.weak))
@@ -138,13 +147,18 @@ pub fn link_dynamic(
     let mut address_relocations = 0u64;
     for (object_index, object) in objects.iter().enumerate() {
         for relocation in &object.relocations {
-            let width = relocation_width(relocation.kind)?;
+            let width = relocation_width(relocation.kind)
+                .map_err(|error| format!("{error} in {}", object_label(objects, object_index)))?;
             let section = object.sections.get(relocation.section).ok_or("Dynamic link: invalid input section")?;
             if relocation.offset.checked_add(width as u64).is_none_or(|end| end > section.size) {
                 return Err("Dynamic link: relocation extends beyond its input section".to_string());
             }
             let symbol = object.symbols.get(relocation.symbol).ok_or("Dynamic link: invalid symbol index")?;
-            if !symbol.local {
+            if !direct(symbol) {
+                // Only a definition in this module can satisfy a hidden reference.
+                if !symbol.weak && hidden.contains(symbol.name.as_str()) {
+                    return Err(format!("Dynamic link: unresolved hidden symbol '{}'", symbol.name));
+                }
                 if symbol.definition == NativeSymbolDefinition::Undefined && !globals.contains_key(&symbol.name)
                     && !shared && !symbol.weak && !libraries.iter().any(|library| library.exports.contains(&symbol.name))
                 {
@@ -154,9 +168,10 @@ pub fn link_dynamic(
             }
             match relocation.kind {
                 object::elf::R_RISCV_64 => {
-                    if !(symbol.local && matches!(symbol.definition, NativeSymbolDefinition::Absolute(_)))
-                        && (shared || (!symbol.local && !globals.contains_key(&symbol.name)))
-                    {
+                    let (definition_object, definition) = symbol_identity(objects, &globals, object_index, relocation.symbol)?;
+                    let absolute = direct(symbol) && matches!(objects[definition_object].symbols[definition].definition,
+                        NativeSymbolDefinition::Absolute(_));
+                    if !absolute && (shared || (!symbol.local && !globals.contains_key(&symbol.name))) {
                         if section.kind == super::object_file::NativeSectionKind::Text
                             || section.kind == super::object_file::NativeSectionKind::ReadOnly
                         {
@@ -168,13 +183,21 @@ pub fn link_dynamic(
                 object::elf::R_RISCV_HI20 | object::elf::R_RISCV_LO12_I | object::elf::R_RISCV_LO12_S
                 | object::elf::R_RISCV_32 if shared =>
                     return Err("Dynamic link: shared libraries require PIC addresses; absolute instruction/32-bit address relocations are unsupported".to_string()),
-                object::elf::R_RISCV_PCREL_HI20 if !symbol.local => {
+                object::elf::R_RISCV_PCREL_HI20 if !direct(symbol) => {
                     got_names.entry((symbol.name.clone(), relocation.addend)).or_insert(0u64);
                     if call_high(&layout, object_index, relocation)? {
                         plt_names.entry((symbol.name.clone(), relocation.addend)).or_insert(0u64);
                     }
                 }
-                object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT | object::elf::R_RISCV_JAL if !symbol.local => {
+                object::elf::R_RISCV_GOT_HI20 => {
+                    if relocation.addend != 0 {
+                        return Err("Dynamic link: GOT relocations cannot carry an addend".to_string());
+                    }
+                    if !direct(symbol) {
+                        got_names.entry((symbol.name.clone(), 0)).or_insert(0u64);
+                    }
+                }
+                object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT | object::elf::R_RISCV_JAL if !direct(symbol) => {
                     got_names.entry((symbol.name.clone(), relocation.addend)).or_insert(0u64);
                     plt_names.entry((symbol.name.clone(), relocation.addend)).or_insert(0u64);
                 }
@@ -269,12 +292,24 @@ pub fn link_dynamic(
     }
     for (object_index, object) in objects.iter().enumerate() {
         let mut high_pairs = HashMap::new();
+        let mut got_sites = HashSet::new();
         for relocation in &object.relocations {
-            if relocation.kind != object::elf::R_RISCV_PCREL_HI20 { continue; }
+            if !matches!(relocation.kind, object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_GOT_HI20) { continue; }
             let symbol = &object.symbols[relocation.symbol];
             let (_, _, place) = location(&layout, object_index, relocation)?;
             let key = (symbol.name.clone(), relocation.addend);
-            let target = if !symbol.local {
+            if relocation.kind == object::elf::R_RISCV_GOT_HI20 {
+                let target = if direct(symbol) {
+                    got_sites.insert(place);
+                    let (object, symbol) = symbol_identity(objects, &globals, object_index, relocation.symbol)?;
+                    layout.local_address(objects, object, symbol)?
+                } else {
+                    layout.bases[2] + got_names[&key]
+                };
+                high_pairs.insert(place, i128::from(target) - i128::from(place));
+                continue;
+            }
+            let target = if !direct(symbol) {
                 if call_high(&layout, object_index, relocation)? {
                     layout.bases[0] + plt_names[&key]
                 } else {
@@ -292,18 +327,19 @@ pub fn link_dynamic(
                 let (object, symbol) = symbol_identity(objects, &globals, object_index, relocation.symbol)?;
                 layout.local_address(objects, object, symbol)?
             };
-            let addend = if symbol.local { relocation.addend } else { 0 };
+            let addend = if direct(symbol) { relocation.addend } else { 0 };
             high_pairs.insert(place, i128::from(target) + i128::from(addend) - i128::from(place));
         }
         for relocation in &object.relocations {
             let (group, offset, place) = location(&layout, object_index, relocation)?;
             let symbol = &object.symbols[relocation.symbol];
             let identity = symbol_identity(objects, &globals, object_index, relocation.symbol)?;
-            if relocation.kind == object::elf::R_RISCV_64
-                && !(symbol.local && matches!(symbol.definition, NativeSymbolDefinition::Absolute(_)))
+            let absolute = direct(symbol) && matches!(objects[identity.0].symbols[identity.1].definition,
+                NativeSymbolDefinition::Absolute(_));
+            if relocation.kind == object::elf::R_RISCV_64 && !absolute
                 && (shared || (!symbol.local && !globals.contains_key(&symbol.name)))
             {
-                if symbol.local {
+                if direct(symbol) {
                     let target = i128::from(layout.local_address(objects, identity.0, identity.1)?)
                         + i128::from(relocation.addend);
                     dynamic_relocation(&mut dynamic_relocations, place, 0, object::elf::R_RISCV_RELATIVE,
@@ -315,18 +351,23 @@ pub fn link_dynamic(
                 continue;
             }
             let value = match relocation.kind {
-                object::elf::R_RISCV_PCREL_HI20 => *high_pairs.get(&place).ok_or("Dynamic link: missing high relocation")?,
+                object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_GOT_HI20 =>
+                    *high_pairs.get(&place).ok_or("Dynamic link: missing high relocation")?,
                 object::elf::R_RISCV_PCREL_LO12_I | object::elf::R_RISCV_PCREL_LO12_S => {
                     let anchor = layout.local_address(objects, identity.0, identity.1)?
                         .checked_add_signed(relocation.addend).ok_or("Dynamic link: low anchor overflow")?;
+                    if got_sites.contains(&anchor) {
+                        relax_got_load(&mut layout.groups[group], offset as usize, relocation.kind)?;
+                    }
                     *high_pairs.get(&anchor).ok_or("Dynamic link: missing PC-relative high/low pair")?
                 }
                 object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT | object::elf::R_RISCV_JAL => {
-                    let target = if symbol.local { layout.local_address(objects, identity.0, identity.1)? }
+                    let target = if direct(symbol) { layout.local_address(objects, identity.0, identity.1)? }
                         else { layout.bases[0] + plt_names[&(symbol.name.clone(), relocation.addend)] };
-                    i128::from(target) + i128::from(if symbol.local { relocation.addend } else { 0 }) - i128::from(place)
+                    i128::from(target) + i128::from(if direct(symbol) { relocation.addend } else { 0 }) - i128::from(place)
                 }
-                object::elf::R_RISCV_BRANCH => i128::from(layout.local_address(objects, identity.0, identity.1)?)
+                object::elf::R_RISCV_BRANCH | object::elf::R_RISCV_RVC_BRANCH | object::elf::R_RISCV_RVC_JUMP
+                | object::elf::R_RISCV_32_PCREL => i128::from(layout.local_address(objects, identity.0, identity.1)?)
                     + i128::from(relocation.addend) - i128::from(place),
                 _ => i128::from(layout.local_address(objects, identity.0, identity.1)?) + i128::from(relocation.addend),
             };
@@ -472,6 +513,37 @@ mod tests {
         let program = parse_asm(source, &mut config).unwrap();
         let exports = exports.iter().map(|name| name.to_string()).collect();
         read_object(&compile_relocatable(&program, &exports, &[], &mut config).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn hidden_definitions_bind_locally_while_public_got_entries_stay_dynamic() {
+        let mut library = assemble(
+            ".text\nanswer:\n1: auipc t0, %pcrel_hi(counter)\n ld t0, %pcrel_lo(1b)(t0)\n\
+             2: auipc t1, %pcrel_hi(secret)\n ld t1, %pcrel_lo(2b)(t1)\n call helper\n ret\n\
+             helper:\n ret\n.data\n.align 3\ncounter:\n .dword 1\nsecret:\n .dword 2\n",
+            &["answer", "counter", "secret", "helper"],
+        );
+        for symbol in &mut library.symbols {
+            symbol.hidden = symbol.name == "secret" || symbol.name == "helper";
+        }
+        let got = library.relocations.iter().filter(|r| r.kind == object::elf::R_RISCV_PCREL_HI20
+            && matches!(library.symbols[r.symbol].name.as_str(), "counter" | "secret"))
+            .map(|r| r.offset).collect::<Vec<_>>();
+        for relocation in &mut library.relocations {
+            if got.contains(&relocation.offset) && relocation.kind == object::elf::R_RISCV_PCREL_HI20 {
+                relocation.kind = object::elf::R_RISCV_GOT_HI20;
+            }
+        }
+        let bytes = link_dynamic(&[library], &[], Some("libhidden.so")).unwrap();
+        let exports = read_shared_library(&bytes, "ignored.so").unwrap().exports;
+        assert!(exports.contains("answer") && exports.contains("counter"));
+        assert!(!exports.contains("secret") && !exports.contains("helper"));
+        let file = object::File::parse(&*bytes).unwrap();
+        assert_eq!(file.dynamic_relocations().unwrap().count(), 1);
+        let text = file.section_by_name(".text").unwrap().data().unwrap();
+        let word = |index: usize| u32::from_le_bytes(text[4 * index..4 * index + 4].try_into().unwrap());
+        assert_eq!(word(1) & 0x707f, 0x3003, "a preemptible symbol is loaded from its GOT slot");
+        assert_eq!(word(3) & 0x707f, 0x13, "a hidden symbol's address is computed directly");
     }
 
     #[test]

@@ -7,6 +7,7 @@ use super::object_file::{
     NativeObject, NativeRelocation, NativeSectionKind, NativeSymbol, NativeSymbolDefinition,
     NativeSymbolKind,
 };
+use super::section_edit::apply_alignment;
 
 pub(crate) fn align(value: u64, alignment: u64) -> Result<u64, String> {
     if !alignment.is_power_of_two() {
@@ -246,6 +247,8 @@ fn linked_symbols<'a>(
 
 fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>, String> {
     if objects.is_empty() { return Err("Object link: no input objects".to_string()); }
+    let objects = apply_alignment(objects)?;
+    let objects: &[NativeObject] = &objects;
     let globals = defined_globals(objects)?;
     if objects.iter().any(|object| object.sections.iter().any(|section| section.kind == NativeSectionKind::LinkWarning)) {
         for (symbol, provider) in super::static_archive::referenced_global_providers(objects)? {
@@ -296,14 +299,13 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
                 return layout.local_address(objects, definition_object, definition_symbol);
             }
             if symbol.definition == NativeSymbolDefinition::Undefined {
-                if let Some((start, end)) = init_array {
-                    match symbol.name.as_str() {
-                        "__init_array_start" => return Ok(start),
-                        "__init_array_end" => return Ok(end),
-                        _ => {}
-                    }
-                }
+                // As GNU linker scripts do, give constructor tables the inputs lack empty bounds.
+                let (init_start, init_end) = init_array.unwrap_or((bss_start, bss_start));
                 match symbol.name.as_str() {
+                    "__preinit_array_start" | "__preinit_array_end"
+                    | "__fini_array_start" | "__fini_array_end" => return Ok(bss_start),
+                    "__init_array_start" => return Ok(init_start),
+                    "__init_array_end" => return Ok(init_end),
                     "__bss_start" => return Ok(bss_start),
                     "_end" => return Ok(memory_end),
                     "__global_pointer$" => return Ok(global_pointer),
@@ -315,14 +317,21 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
     };
     for (object_index, object) in objects.iter().enumerate() {
         let mut high_pairs = HashMap::new();
+        let mut got_sites = HashSet::new();
         for relocation in &object.relocations {
-            if relocation.kind == object::elf::R_RISCV_PCREL_HI20 {
+            if matches!(relocation.kind, object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_GOT_HI20) {
                 let &(group, offset) = layout.locations[object_index].get(relocation.section)
                     .ok_or("Object link: relocation has an invalid section")?;
                 let place = layout.bases[group].checked_add(offset).and_then(|value| value.checked_add(relocation.offset))
                     .ok_or("Object link: relocation address overflow")?;
                 let target = i128::from(symbol_address(&layout, object_index, relocation.symbol)?) + i128::from(relocation.addend);
                 high_pairs.insert(place, target - i128::from(place));
+                if relocation.kind == object::elf::R_RISCV_GOT_HI20 {
+                    if relocation.addend != 0 {
+                        return Err("Object link: GOT relocations cannot carry an addend".to_string());
+                    }
+                    got_sites.insert(place);
+                }
             }
         }
         for relocation in &object.relocations {
@@ -332,7 +341,8 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
             if section.kind == NativeSectionKind::Bss {
                 return Err(format!("Object link: relocation writes zero-fill section '{}'", section.name));
             }
-            let width = relocation_width(relocation.kind)?;
+            let width = relocation_width(relocation.kind)
+                .map_err(|error| format!("{error} in {}", object_label(objects, object_index)))?;
             if relocation.offset.checked_add(width as u64).is_none_or(|end| end > section.size) {
                 return Err("Object link: relocation extends beyond its input section".to_string());
             }
@@ -343,11 +353,16 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
             let value = match relocation.kind {
                 object::elf::R_RISCV_PCREL_LO12_I | object::elf::R_RISCV_PCREL_LO12_S => {
                     let anchor = u64::try_from(absolute).map_err(|_| "Object link: invalid PC-relative anchor")?;
+                    if got_sites.contains(&anchor) {
+                        let at = usize::try_from(at).map_err(|_| "Object link: offset exceeds host range")?;
+                        relax_got_load(&mut layout.groups[group], at, relocation.kind)?;
+                    }
                     *high_pairs.get(&anchor).ok_or("Object link: low PC-relative relocation has no matching high relocation")?
                 }
-                object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_CALL
-                | object::elf::R_RISCV_CALL_PLT | object::elf::R_RISCV_JAL
-                | object::elf::R_RISCV_BRANCH => absolute - i128::from(place),
+                object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_GOT_HI20 | object::elf::R_RISCV_CALL
+                | object::elf::R_RISCV_CALL_PLT | object::elf::R_RISCV_JAL | object::elf::R_RISCV_BRANCH
+                | object::elf::R_RISCV_RVC_BRANCH | object::elf::R_RISCV_RVC_JUMP
+                | object::elf::R_RISCV_32_PCREL => absolute - i128::from(place),
                 _ => absolute,
             };
             patch_relocation(&mut layout.groups[group], usize::try_from(at).map_err(|_| "Object link: offset exceeds host range")?, relocation, value)?;
@@ -391,14 +406,42 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
     output.try_to_bytes()
 }
 
+/// Rewrite a GOT `ld` to `addi`: in a fixed image the entry's value is the symbol address.
+pub(crate) fn relax_got_load(bytes: &mut [u8], at: usize, kind: object::elf::RelocationType) -> Result<(), String> {
+    let data = at.checked_add(4).and_then(|end| bytes.get_mut(at..end))
+        .ok_or("Object link: GOT access exceeds its section")?;
+    let word = u32::from_le_bytes(data.try_into().map_err(|_| "Object link: truncated GOT access")?);
+    if kind != object::elf::R_RISCV_PCREL_LO12_I || word & 0x707f != 0x3003 {
+        return Err("Object link: a GOT entry must be read with a PC-relative 'ld'".to_string());
+    }
+    data.copy_from_slice(&((word & !0x707f) | 0x13).to_le_bytes());
+    Ok(())
+}
+
+/// Identify an input object in errors by a global it defines, which users recognize.
+pub(crate) fn object_label(objects: &[NativeObject], index: usize) -> String {
+    objects.get(index).and_then(|object| object.symbols.iter().find(|symbol| !symbol.local
+        && !symbol.name.is_empty() && symbol.definition != NativeSymbolDefinition::Undefined))
+        .map_or_else(|| format!("input object {index}"), |symbol| format!("the object defining '{}'", symbol.name))
+}
+
+pub(crate) fn relocation_name(kind: object::elf::RelocationType) -> String {
+    object::elf::NAMES_R_RISCV.name(kind).map_or_else(|| format!("type {}", kind.0), str::to_string)
+}
+
 pub(crate) fn relocation_width(kind: object::elf::RelocationType) -> Result<usize, String> {
     match kind {
-        object::elf::R_RISCV_64 | object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT => Ok(8),
+        object::elf::R_RISCV_64 | object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT
+        | object::elf::R_RISCV_ADD64 | object::elf::R_RISCV_SUB64 => Ok(8),
         object::elf::R_RISCV_32 | object::elf::R_RISCV_BRANCH | object::elf::R_RISCV_JAL
         | object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_PCREL_LO12_I
         | object::elf::R_RISCV_PCREL_LO12_S | object::elf::R_RISCV_HI20
-        | object::elf::R_RISCV_LO12_I | object::elf::R_RISCV_LO12_S => Ok(4),
-        _ => Err(format!("Object link: unsupported RISC-V relocation type {kind:?}")),
+        | object::elf::R_RISCV_LO12_I | object::elf::R_RISCV_LO12_S | object::elf::R_RISCV_GOT_HI20
+        | object::elf::R_RISCV_32_PCREL | object::elf::R_RISCV_ADD32 | object::elf::R_RISCV_SUB32 => Ok(4),
+        object::elf::R_RISCV_RVC_BRANCH | object::elf::R_RISCV_RVC_JUMP
+        | object::elf::R_RISCV_ADD16 | object::elf::R_RISCV_SUB16 => Ok(2),
+        object::elf::R_RISCV_ADD8 | object::elf::R_RISCV_SUB8 => Ok(1),
+        _ => Err(format!("Object link: unsupported RISC-V relocation {}", relocation_name(kind))),
     }
 }
 
@@ -416,10 +459,31 @@ pub(crate) fn patch_relocation(bytes: &mut [u8], at: usize, relocation: &NativeR
         data.copy_from_slice(&value.to_le_bytes());
         return Ok(());
     }
+    if relocation.kind == object::elf::R_RISCV_32_PCREL {
+        let value = i32::try_from(value).map_err(|_| "Object link: 32-bit PC-relative overflow")?;
+        data.copy_from_slice(&value.to_le_bytes());
+        return Ok(());
+    }
+    let subtract = matches!(relocation.kind, object::elf::R_RISCV_SUB8 | object::elf::R_RISCV_SUB16
+        | object::elf::R_RISCV_SUB32 | object::elf::R_RISCV_SUB64);
+    if subtract || matches!(relocation.kind, object::elf::R_RISCV_ADD8 | object::elf::R_RISCV_ADD16
+        | object::elf::R_RISCV_ADD32 | object::elf::R_RISCV_ADD64)
+    {
+        // Paired label differences wrap modulo the field width.
+        let mut field = [0u8; 8];
+        field[..width].copy_from_slice(data);
+        let (old, value) = (u64::from_le_bytes(field), value as u64);
+        let new = if subtract { old.wrapping_sub(value) } else { old.wrapping_add(value) };
+        data.copy_from_slice(&new.to_le_bytes()[..width]);
+        return Ok(());
+    }
+    if width == 2 {
+        return patch_compressed(data, relocation.kind, value);
+    }
     let mut word = u32::from_le_bytes(data[..4].try_into().map_err(|_| "Object link: missing instruction")?);
     let low = (value & 0xfff) as u32;
     match relocation.kind {
-        object::elf::R_RISCV_HI20 | object::elf::R_RISCV_PCREL_HI20
+        object::elf::R_RISCV_HI20 | object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_GOT_HI20
         | object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT => {
             let high = (value + 0x800) >> 12;
             if !(-(1i128 << 19)..(1i128 << 19)).contains(&high) {
@@ -455,9 +519,29 @@ pub(crate) fn patch_relocation(bytes: &mut [u8], at: usize, relocation: &NativeR
                 | (((displacement >> 5) & 0x3f) << 25)
                 | (((displacement >> 1) & 0xf) << 8) | (((displacement >> 11) & 1) << 7);
         }
-        _ => return Err(format!("Object link: unsupported RISC-V relocation type {:?}", relocation.kind)),
+        _ => return Err(format!("Object link: unsupported RISC-V relocation {}", relocation_name(relocation.kind))),
     }
     data[..4].copy_from_slice(&word.to_le_bytes());
+    Ok(())
+}
+
+/// Encode the CJ (`c.j`) and CB (`c.beqz`/`c.bnez`) immediates.
+fn patch_compressed(data: &mut [u8], kind: object::elf::RelocationType, value: i128) -> Result<(), String> {
+    let jump = kind == object::elf::R_RISCV_RVC_JUMP;
+    let limit: i128 = if jump { 1 << 11 } else { 1 << 8 };
+    if !(-limit..limit).contains(&value) || value & 1 != 0 {
+        return Err(format!("Object link: {} target is out of aligned range", relocation_name(kind)));
+    }
+    let value = value as u16;
+    let bits = |from: u16, count: u16, to: u16| ((value >> from) & ((1 << count) - 1)) << to;
+    let (mask, immediate) = if jump {
+        (0xe003, bits(11, 1, 12) | bits(4, 1, 11) | bits(8, 2, 9) | bits(10, 1, 8)
+            | bits(6, 1, 7) | bits(7, 1, 6) | bits(1, 3, 3) | bits(5, 1, 2))
+    } else {
+        (0xe383, bits(8, 1, 12) | bits(3, 2, 10) | bits(6, 2, 5) | bits(1, 2, 3) | bits(5, 1, 2))
+    };
+    let half = u16::from_le_bytes([data[0], data[1]]);
+    data.copy_from_slice(&((half & mask) | immediate).to_le_bytes());
     Ok(())
 }
 
@@ -723,5 +807,88 @@ mod tests {
         assert!(patch_relocation(&mut bytes, 0, &relocation, 1048576).is_err());
         assert!(patch_relocation(&mut bytes, 0, &relocation, 3).is_err());
         assert!(patch_relocation(&mut bytes, 1, &relocation, 0).is_err());
+    }
+
+    #[test]
+    fn compressed_branch_relocations_match_gnu_as_encodings() {
+        let jump = object::elf::R_RISCV_RVC_JUMP;
+        let branch = object::elf::R_RISCV_RVC_BRANCH;
+        // (relocation, unpatched instruction, displacement, GNU as encoding)
+        for (kind, base, value, expected) in [
+            (jump, 0xa001u16, 8, 0xa021u16), (jump, 0xa001, -2048, 0xb001), (jump, 0xa001, 2046, 0xaffd),
+            (jump, 0xa001, 0x2aa, 0xa46d), (branch, 0xc101, 254, 0xcd7d), (branch, 0xe181, -256, 0xf181),
+            (branch, 0xc081, 0xaa, 0xc4cd),
+        ] {
+            let relocation = NativeRelocation { section: 0, offset: 0, symbol: 0, kind, addend: 0 };
+            let mut bytes = base.to_le_bytes();
+            patch_relocation(&mut bytes, 0, &relocation, value).unwrap();
+            assert_eq!(u16::from_le_bytes(bytes), expected, "{value}");
+        }
+        for (kind, value) in [(jump, 2048), (jump, -2050), (branch, 256), (branch, -258), (branch, 3)] {
+            let relocation = NativeRelocation { section: 0, offset: 0, symbol: 0, kind, addend: 0 };
+            assert!(patch_relocation(&mut [0x01, 0xa0], 0, &relocation, value).is_err(), "{value}");
+        }
+    }
+
+    fn segment_bytes(elf: &object::File, flag: object::elf::ProgramFlags) -> (u64, Vec<u8>) {
+        let segment = elf.segments().find(|segment| {
+            matches!(segment.flags(), SegmentFlags::Elf { p_type, p_flags }
+                if p_type == object::elf::PT_LOAD && p_flags.contains(flag))
+        }).unwrap();
+        (segment.address(), segment.data().unwrap().to_vec())
+    }
+
+    #[test]
+    fn static_link_loads_got_addresses_directly_and_applies_label_differences() {
+        let mut object = assemble(
+            ".weak missing\n.text\n_start:\n1: auipc a0, %pcrel_hi(value)\n ld a0, %pcrel_lo(1b)(a0)\n\
+             2: auipc a1, %pcrel_hi(missing)\n ld a1, %pcrel_lo(2b)(a1)\nfirst:\n nop\nsecond:\n ret\n\
+             .data\n.align 3\nvalue:\n .dword 7\n .word 100\n",
+            &["_start"],
+        );
+        for relocation in &mut object.relocations {
+            if relocation.kind == object::elf::R_RISCV_PCREL_HI20 {
+                relocation.kind = object::elf::R_RISCV_GOT_HI20;
+            }
+        }
+        let data = object.sections.iter().position(|section| section.name == ".data").unwrap();
+        let label = |name: &str| object.symbols.iter().position(|symbol| symbol.name == name).unwrap();
+        let (first, second) = (label("first"), label("second"));
+        for (symbol, kind) in [(second, object::elf::R_RISCV_ADD32), (first, object::elf::R_RISCV_SUB32)] {
+            object.relocations.push(NativeRelocation { section: data, offset: 8, symbol, kind, addend: 0 });
+        }
+        let output = link_objects(&[object.clone()]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let (text_base, text) = segment_bytes(&elf, object::elf::PF_X);
+        let (data_base, bytes) = segment_bytes(&elf, object::elf::PF_W);
+        let word = |index: usize| u32::from_le_bytes(text[4 * index..4 * index + 4].try_into().unwrap());
+        let address = |index: usize| text_base.wrapping_add(4 * index as u64)
+            .wrapping_add((word(index) & 0xffff_f000) as i32 as u64)
+            .wrapping_add((word(index + 1) as i32 >> 20) as u64);
+        assert_eq!(word(1) & 0x707f, 0x13, "the GOT load becomes addi");
+        assert_eq!(address(0), data_base);
+        assert_eq!(address(2), 0, "an unresolved weak symbol stays null");
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 104);
+
+        let low = object.relocations.iter().position(|r| r.kind == object::elf::R_RISCV_PCREL_LO12_I).unwrap();
+        object.relocations[low].kind = object::elf::R_RISCV_PCREL_LO12_S;
+        assert!(link_objects(&[object]).unwrap_err().contains("PC-relative 'ld'"));
+    }
+
+    #[test]
+    fn static_link_provides_empty_constructor_bounds_and_names_unsupported_relocations() {
+        let mut object = assemble(
+            ".text\n_start:\n ret\n.data\n.align 3\n .dword __preinit_array_start, __preinit_array_end\n \
+             .dword __init_array_start, __init_array_end, __fini_array_start, __fini_array_end\n",
+            &["_start"],
+        );
+        let output = link_objects(&[object.clone()]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let (_, bytes) = segment_bytes(&elf, object::elf::PF_W);
+        assert!(bytes.chunks_exact(8).all(|word| word == &bytes[..8]));
+
+        object.relocations[0].kind = object::elf::R_RISCV_TLS_GD_HI20;
+        let error = link_objects(&[object]).unwrap_err();
+        assert!(error.contains("R_RISCV_TLS_GD_HI20") && error.contains("the object defining '_start'"), "{error}");
     }
 }

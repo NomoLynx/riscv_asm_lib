@@ -16,7 +16,7 @@ pest_derive = { version = "*", features = ["grammar-extras"] }
 
 # template for code generation
 minijinja = "*"
-object = { version = "0.41.1", default-features = false, features = ["read", "write"] }
+object = { version = "0.41.1", default-features = false, features = ["read", "write", "names"] }
 
 [build-dependencies]
 parser_lib = { path = "../parser_lib" }

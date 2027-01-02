@@ -64,6 +64,7 @@ pub mod diagnostics;
 pub mod asm_program;
 pub mod object_file;
 pub mod object_linker;
+mod section_edit;
 pub mod static_archive;
 pub mod shared_object;
 pub mod r5inc;
