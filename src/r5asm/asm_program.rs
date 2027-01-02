@@ -1738,6 +1738,20 @@ impl AsmProgram {
         Ok(())
     }
 
+    /// The largest alignment a section's contents ask for, and at least a cache line, so that a
+    /// segment start that used to be page aligned stays aligned enough.
+    fn segment_alignment(&self, section_type: SectionType) -> u64 {
+        self.sections.iter().filter(|section| section.get_section_type() == section_type)
+            .flat_map(|section| section.get_all_items())
+            .filter_map(|item| item.get_align().and_then(|power| 1u64.checked_shl(power)).or_else(|| {
+                let directive = item.get_directive()?;
+                (*directive.get_name() == DirectiveName::BAlign).then_some(directive)?
+                    .get_parameters().first()?.parse().ok()
+            }))
+            .filter(|alignment| alignment.is_power_of_two())
+            .fold(64, u64::max)
+    }
+
     /// generate segment headers and set the virtual address for each section
     /// the virtual address is used to generate the final binary code
     /// this function also process alignment for the item in data section
@@ -1749,25 +1763,41 @@ impl AsmProgram {
         // all .text sections, data, bss, rodata.
         let offset_init = 0x1000;
         let mut offset = offset_init;   //this address must be equal to the virutal address defined below
-        let virtual_address_unit = 0x1000;
 
         let segment_size = self.update_section(SectionType::Text, offset + va_offset as usize);
         let text_segment = ProgramHeader::new3(SectionType::Text, offset as u64, offset as u64 + va_offset, segment_size as u64);
         segment_headers.add((text_segment, SectionType::Text).into());
 
-        offset = round_to_usize(offset + segment_size, virtual_address_unit);
-        let segment_size = self.update_section(SectionType::Data, offset + va_offset as usize);
-        let data_segment = ProgramHeader::new3(SectionType::Data, offset as u64, offset as u64 + va_offset, segment_size as u64);
+        // Each later segment starts on its own page. Addresses stay page aligned unless packing is
+        // requested, then the file bytes follow the previous ones. HTIF images are never packed.
+        let pack = config.get_pack_load_segments() && !config.get_linker_config().get_enable_htif();
+        let mut memory_end = (offset + segment_size) as u64 + va_offset;
+        let mut file_end = memory_end;
+        let next_segment = |alignment, memory_end, file_end| if pack {
+            linker_layout::packed_address(memory_end, file_end, alignment)
+        } else {
+            linker_layout::align_up(memory_end, PAGE_SIZE)
+        }.ok_or_else(Section::address_overflow);
+
+        let address = next_segment(self.segment_alignment(SectionType::Data), memory_end, file_end)?;
+        let segment_size = self.update_section(SectionType::Data, address as usize) as u64;
+        let data_segment = ProgramHeader::new3(SectionType::Data, address - va_offset, address, segment_size);
         segment_headers.add((data_segment, SectionType::Data).into());
+        if segment_size > 0 {
+            (memory_end, file_end) = (address + segment_size, address + segment_size);
+        }
 
-        offset = round_to_usize(offset + segment_size, virtual_address_unit);
-        let segment_size = self.update_section(SectionType::Bss, offset + va_offset as usize);
-        let bss_segment = ProgramHeader::new_bss(offset as u64, offset as u64 + va_offset, segment_size as u64);
+        let address = linker_layout::align_up(memory_end, PAGE_SIZE).ok_or_else(Section::address_overflow)?;
+        let segment_size = self.update_section(SectionType::Bss, address as usize) as u64;
+        let bss_segment = ProgramHeader::new_bss(address - va_offset, address, segment_size);
         segment_headers.add((bss_segment, SectionType::Bss).into());
+        if segment_size > 0 {
+            memory_end = address + segment_size;
+        }
 
-        offset = round_to_usize(offset + segment_size, virtual_address_unit);
-        let segment_size = self.update_section(SectionType::Readonlydata, offset + va_offset as usize);
-        let ro_segment = ProgramHeader::new3(SectionType::Readonlydata, offset as u64, offset as u64 + va_offset, segment_size as u64);
+        let address = next_segment(self.segment_alignment(SectionType::Readonlydata), memory_end, file_end)?;
+        let segment_size = self.update_section(SectionType::Readonlydata, address as usize) as u64;
+        let ro_segment = ProgramHeader::new3(SectionType::Readonlydata, address - va_offset, address, segment_size);
         segment_headers.add((ro_segment, SectionType::Readonlydata).into());
 
         // note header
@@ -2059,7 +2089,8 @@ impl AsmProgram {
 
         let labels = self.get_labels()?;
         let has_htif_pair = labels.get("tohost").is_some() && labels.get("fromhost").is_some();
-        if config.get_linker_config().get_enable_htif() || has_htif_pair {
+        let linker = config.get_linker_config();
+        if !linker.get_strip_symbols() || linker.get_enable_htif() || has_htif_pair {
             super::elf_section::static_symtab::attach_static_symtab(
                 &mut elf_file,
                 self,
@@ -3484,6 +3515,42 @@ _fail:\nli a0, 17\nli a7, 93\necall\njal x0, 0\n";
             assert!(f32::from_le_bytes(bytes[..4].try_into().unwrap()).is_nan());
             assert!(f64::from_le_bytes(bytes[4..12].try_into().unwrap()).is_nan());
             assert_eq!(bytes[12..], address.to_le_bytes());
+        }
+
+        #[test]
+        fn packing_load_segments_is_opt_in_and_keeps_alignment() {
+            use object::{Object, ObjectSegment};
+
+            let input = ".text\n_start:\n ret\n.data\n.balign 256\nwide:\n .dword 7\n.align 4\nnarrow:\n .word 1\n\
+                         .bss\nzeroed:\n .zero 16\n.rodata\nconstant:\n .dword 3\n";
+            let build = |pack: bool| {
+                let mut config = CodeGenConfiguration::default();
+                config.set_pack_load_segments(pack);
+                let mut program = crate::r5asm::assembler::parse_asm(input, &mut config).unwrap();
+                program.second_round(&mut config).unwrap();
+                program.third_round().unwrap();
+                let bytes = program.generate_binary(&mut config).unwrap();
+                let labels = program.get_labels().unwrap();
+                let addresses = ["wide", "narrow"].map(|name| labels.get(name).unwrap().get_offset());
+                (bytes, addresses)
+            };
+            let (unpacked, [first, _]) = build(false);
+            // Hand-written programs place page tables at the start of `.data`.
+            assert_eq!(first % 0x1000, 0);
+            let (bytes, [wide, narrow]) = build(true);
+            let elf = object::File::parse(bytes.as_slice()).unwrap();
+            let mut pages = Vec::new();
+            for segment in elf.segments() {
+                let (offset, _) = segment.file_range();
+                assert_eq!(offset % 0x1000, segment.address() % 0x1000, "loaders require congruent offsets");
+                pages.push((segment.address() / 0x1000, (segment.address() + segment.size() - 1) / 0x1000));
+            }
+            pages.sort_unstable();
+            assert_eq!(pages.len(), 4);
+            assert!(pages.windows(2).all(|pair| pair[0].1 < pair[1].0), "{pages:?}");
+            assert!(bytes.len() < 0x2000 && bytes.len() < unpacked.len(), "data and rodata share file pages");
+            assert_eq!(wide % 256, 0);
+            assert_eq!(narrow % 16, 0);
         }
 
         #[test]

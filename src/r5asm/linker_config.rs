@@ -39,6 +39,8 @@ pub struct LinkerConfig {
     virutual_address_start: u64,
     is_build_lib : bool,
     enable_htif : bool,
+    /// Omit static-executable section headers and `.symtab`; HTIF keeps them.
+    strip_symbols : bool,
     soname : Option<String>,
     needed_libs: Vec<String>,
     external_file_functions : Vec<ExternalFileFunctions>,
@@ -118,6 +120,7 @@ impl Default for LinkerConfig {
             virutual_address_start : 0x8100_0000,
             is_build_lib : false,
             enable_htif : false,
+            strip_symbols : false,
             soname : None,
             needed_libs : Vec::default(),
             external_file_functions : Vec::default(),

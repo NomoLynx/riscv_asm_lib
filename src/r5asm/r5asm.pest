@@ -58,8 +58,8 @@ weak_directive_name = { ".weak" }
 weak_name = _{ !ASCII_DIGIT ~ symbol }
 weak_space = _{ (" " | "\t")* }
 
-common_directive = _{ #inc_name = common_directive_name ~ identifier ~ "," ~ integer ~ "," ~ integer }
-common_directive_name = { "common" | "comm" }
+common_directive = _{ #inc_name = common_directive_name ~ identifier ~ "," ~ integer ~ ("," ~ integer)? }
+common_directive_name = { ".common" | ".comm" }
 
 ident_directive = _{ #inc_name = ident_directive_name ~ string }
 ident_directive_name = { ".ident" }
@@ -115,7 +115,7 @@ arch_ext = @{ ("+" | "-") ~ arch_ext_name ~ !ASCII_ALPHANUMERIC }
 option_arch = { "arch" ~ "," ~ arch_ext ~ ("," ~ arch_ext)* }
 
 byte_directive = _{ #inc_name = byte_directive_name ~ expression ~ ("," ~ expression)* }
-byte_directive_name = { ".byte" | ".2byte" | ".4byte" | ".8byte" | ".short" | ".long" | ".quad" | ".half" | ".float" | ".double" | ".dword" | ".word" | ".dtprelword" | ".dtpreldworld" }
+byte_directive_name = { ".byte" | ".2byte" | ".4byte" | ".8byte" | ".short" | ".long" | ".quad" | ".half" | ".float" | ".double" | ".dword" | ".word" | ".dtprelword" | ".dtpreldword" }
 
 sleb128_directive = _{ #inc_name = sleb128_directive_name ~ expression }
 sleb128_directive_name = { ".sleb128" }

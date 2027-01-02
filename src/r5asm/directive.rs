@@ -81,14 +81,14 @@ impl DirectiveName {
             ".dword" => DirectiveName::DWord,
             ".word" => DirectiveName::Word,
             ".dtprelword" => DirectiveName::DtpRelWord,
-            ".dtpreldworld" => DirectiveName::DtpRelDWorld,
+            ".dtpreldword" => DirectiveName::DtpRelDWorld,
             ".sleb128" => DirectiveName::SLEB128,
             ".uleb128" => DirectiveName::ULEB128,
             ".p2align" => DirectiveName::P2Align,
             ".balign" => DirectiveName::BAlign,
             ".space" => DirectiveName::Space,
             ".zero" => DirectiveName::Zero,
-            ".varaintcc" => DirectiveName::VariantCC,
+            ".variant_cc" => DirectiveName::VariantCC,
             ".attribute" => DirectiveName::Attribute,
             ".end" => DirectiveName::End,
             ".extern" => DirectiveName::Extern,
@@ -119,7 +119,7 @@ impl GenerateCode for DirectiveName {
             DirectiveName::Ident => ".ident",
             DirectiveName::Size => ".size",
             DirectiveName::String => ".string",
-            DirectiveName::ASCIIZ => ".asciiz",
+            DirectiveName::ASCIIZ => ".asciz",
             DirectiveName::Equ => ".equ",
             DirectiveName::Option => ".option",
             DirectiveName::Byte => ".byte",
@@ -142,7 +142,7 @@ impl GenerateCode for DirectiveName {
             DirectiveName::BAlign => ".balign",
             DirectiveName::Zero => ".zero",
             DirectiveName::Space => ".space",
-            DirectiveName::VariantCC => ".variantcc",
+            DirectiveName::VariantCC => ".variant_cc",
             DirectiveName::Attribute => ".attribute",
             DirectiveName::End => ".end",
             DirectiveName::Extern => ".extern",
@@ -171,6 +171,29 @@ pub struct Directive {
 
     /// the parameters of the directive, for .align it's value can be changed
     parameters : Vec<String>,
+}
+
+/// Parse a quoted assembly string. `FormattedString` reads `{0}` as a format argument and
+/// rejects an empty literal; assembly strings have neither rule.
+fn parse_string_literal(literal: &str) -> Result<String, AsmError> {
+    if literal == "\"\"" {
+        return Ok(String::new());
+    }
+    let mut escaped = String::with_capacity(literal.len());
+    let mut after_backslash = false;
+    for c in literal.chars() {
+        if c == '{' && !after_backslash {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+        after_backslash = c == '\\' && !after_backslash;
+    }
+    FormattedString::parse(&escaped)
+        .and_then(|text| text.process(&Vec::default()))
+        .map_err(|error| AsmError::ConversionFailed(
+            (file!(), line!()).into(),
+            format!("invalid string literal {literal}: {error:?}"),
+        ))
 }
 
 impl Directive {
@@ -260,6 +283,17 @@ impl Directive {
                                 .as_str();
         
         let inc_name = DirectiveName::from(inc_name_str);
+        let unsupported = match inc_name {
+            DirectiveName::Common => Some("common symbols are not allocated; define the symbol in .bss with .zero"),
+            DirectiveName::DtpRelWord | DirectiveName::DtpRelDWorld => Some("TLS DTP-relative relocations are not supported"),
+            _ => None,
+        };
+        if let Some(reason) = unsupported {
+            return Err(AsmError::NotSupportedOperation(
+                (file!(), line!()).into(),
+                format!("'{}' is not supported: {reason}", pair.as_str().trim()),
+            ));
+        }
         // The generic evaluator can recognize a letter-only address operand as NaN or infinity.
         let keep_address_label = |value: &str| {
             let value = value.trim();
@@ -275,12 +309,8 @@ impl Directive {
             DirectiveName::ASCIIZ |
             DirectiveName::String => {
                 inner.skip(1)
-                    .map(|x| { 
-                            let s = FormattedString::parse(& x.as_str().to_string()).unwrap();
-                            let s2 = s.process(&Vec::default()).unwrap();
-                            s2
-                        } )
-                    .collect::<Vec<_>>()
+                    .map(|x| parse_string_literal(x.as_str()))
+                    .collect::<Result<Vec<_>, AsmError>>()?
             }
             DirectiveName::TwoByte | 
             DirectiveName::FourByte |
@@ -469,20 +499,10 @@ impl Directive {
                                                         .collect::<Vec<_>>();
                 Some(MachineCode::new_bytes(data))
             }
-            DirectiveName::String => {
+            DirectiveName::String | DirectiveName::ASCIIZ => {
                 let mut data = self.parameters.iter()
                                         .flat_map(|x| { x.as_bytes().to_vec() } )
                                         .collect::<Vec<_>>();
-                data.push(0);
-                Some(MachineCode::new_bytes(data))
-            }
-            DirectiveName::ASCIIZ => {
-                let mut data = self.parameters.iter()
-                                .flat_map(|x| { 
-                                    let s = x.chars().map(|n| {n as u8}).collect::<Vec<_>>();
-                                    s
-                                })
-                                .collect::<Vec<_>>();
                 data.push(0);
                 Some(MachineCode::new_bytes(data))
             }
@@ -711,5 +731,71 @@ impl std::fmt::Debug for Directive {
                 };
                 
         write!(f, "{}({})", self.inc_name.generate_code_string(), parameters)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::r5asm::assembler::parse_asm_use_default_config;
+
+    fn string_parameters(source: &str) -> Vec<String> {
+        let program = parse_asm_use_default_config(&format!(".text\n    ret\n.data\n{source}\n")).unwrap();
+        program
+            .get_sections()
+            .iter()
+            .flat_map(|section| section.get_all_items())
+            .filter_map(|item| item.get_directive())
+            .filter(|directive| directive.get_name().is_string_based())
+            .flat_map(|directive| directive.get_parameters().to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn grammar_and_printer_agree_on_directive_names() {
+        let grammar = include_str!("r5asm.pest");
+        let spellings: Vec<&str> = grammar
+            .lines()
+            .filter(|line| line.contains("_directive_name = {") || line.starts_with("end_directive"))
+            .flat_map(|line| line.split('"').skip(1).step_by(2))
+            .collect();
+        assert!(spellings.len() > 30, "{spellings:?}");
+        for spelling in &spellings {
+            let name = DirectiveName::from_str(spelling);
+            let printed = name.generate_code_string();
+            assert!(spellings.contains(&printed.as_str()), "{spelling} prints as {printed}");
+            assert_eq!(DirectiveName::from_str(&printed), name);
+        }
+    }
+
+    #[test]
+    fn unsupported_directives_are_reported() {
+        for source in [".comm buf, 8, 8", ".common buf, 8", ".dtprelword x", ".dtpreldword x"] {
+            let error = parse_asm_use_default_config(&format!(".data\n{source}\n")).unwrap_err();
+            assert!(matches!(error, AsmError::NotSupportedOperation(..)), "{source}: {error:?}");
+            assert!(error.get_error_message().contains("not supported"), "{source}: {error:?}");
+        }
+    }
+
+    #[test]
+    fn variant_cc_is_accepted() {
+        parse_asm_use_default_config(".text\n.variant_cc f\nf:\n    ret\n").unwrap();
+    }
+
+    #[test]
+    fn asciz_emits_the_bytes_it_reserves() {
+        let directive = Directive::new(".asciz", vec!["é".to_string()]).unwrap();
+        let bytes = directive.get_machine_code().unwrap().to_vec();
+        assert_eq!(bytes, "é\0".as_bytes());
+        assert_eq!(directive.get_directive_size().unwrap(), bytes.len());
+    }
+
+    #[test]
+    fn string_literals_are_taken_literally() {
+        assert_eq!(string_parameters(r#".asciz """#), [""]);
+        assert_eq!(string_parameters(r#".string "a{0}b""#), ["a{0}b"]);
+        assert_eq!(string_parameters(r#".asciz "{}""#), ["{}"]);
+        assert_eq!(string_parameters(r#".asciz "\{0}""#), ["{0}"]);
+        assert_eq!(string_parameters(r#".asciz "\\{0}""#), [r"\{0}"]);
     }
 }

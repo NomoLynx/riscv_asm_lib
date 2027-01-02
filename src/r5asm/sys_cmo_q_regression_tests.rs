@@ -1,9 +1,14 @@
 use super::{assembler::parse_asm, code_gen_config::CodeGenConfiguration};
 
 fn build_elf(src: &str, target: u8) -> Result<Vec<u8>, String> {
+    build_elf_with_symbols(src, target, true)
+}
+
+fn build_elf_with_symbols(src: &str, target: u8, symbols: bool) -> Result<Vec<u8>, String> {
     let mut cfg = CodeGenConfiguration::default();
     cfg.set_build_target(target);
     cfg.get_linker_config_mut().set_xlen(target * 8);
+    cfg.get_linker_config_mut().set_strip_symbols(!symbols);
     let mut program = parse_asm(src, &mut cfg).map_err(|e| format!("{e:?}"))?;
     program.second_round(&mut cfg).map_err(|e| format!("{e:?}"))?;
     program.third_round().map_err(|e| format!("{e:?}"))?;
@@ -182,7 +187,8 @@ fn rejects_invalid_cmo_svinval_and_rv32_quad_64bit_conversions() {
 
 #[test]
 fn emits_htif_symtab_only_when_both_tohost_and_fromhost_exist() {
-    let plain = build_elf(".text\n_start:\naddi a0, zero, 42\necall\n", 8).unwrap();
+    // Stripped builds still carry the symbol table HTIF hosts need.
+    let plain = build_elf_with_symbols(".text\n_start:\naddi a0, zero, 42\necall\n", 8, false).unwrap();
     assert_eq!(u16::from_le_bytes(plain[60..62].try_into().unwrap()), 0);
     assert_eq!(u64::from_le_bytes(plain[40..48].try_into().unwrap()), 0);
 
@@ -197,12 +203,12 @@ tohost:
 fromhost:
 .dword 0
 ";
-    let elf64 = build_elf(htif_src, 8).unwrap();
+    let elf64 = build_elf_with_symbols(htif_src, 8, false).unwrap();
     // Sections: [NULL, .text, .data, .shstrtab, .strtab, .symtab] -> shnum = 6, shstrndx = 3
     assert_eq!(u16::from_le_bytes(elf64[60..62].try_into().unwrap()), 6);
     assert_eq!(u16::from_le_bytes(elf64[62..64].try_into().unwrap()), 3);
 
-    let elf32 = build_elf(htif_src, 4).unwrap();
+    let elf32 = build_elf_with_symbols(htif_src, 4, false).unwrap();
     assert_eq!(u16::from_le_bytes(elf32[48..50].try_into().unwrap()), 6);
     assert_eq!(u16::from_le_bytes(elf32[50..52].try_into().unwrap()), 3);
 }

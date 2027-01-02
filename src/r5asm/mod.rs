@@ -78,6 +78,8 @@ pub mod meta;
 
 pub static mut OPTIMIZE_CODE_GEN : bool = false;
 pub static mut OPTIMIZE_TO_COMPACT_CODE : bool = false;
+/// Default for `CodeGenConfiguration::pack_load_segments`.
+pub static mut PACK_LOAD_SEGMENTS : bool = false;
 
 pub type ExprValue = parser_lib::expr_lang::ExprValue;
 pub type ExprError = parser_lib::common::ParsingError;

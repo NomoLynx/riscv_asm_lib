@@ -252,11 +252,6 @@ fn test_vector_inc() {
     inc.set_vm_bits(vm.into());
     inc.set_funct6_bits(funct6.into());
 
-    let machine_code = inc.to_le_bytes();
-    
-    assert_eq!(machine_code[0], 0x02);
-    assert_eq!(machine_code[1], 0x31);
-    assert_eq!(machine_code[2], 0x00);
-    assert_eq!(machine_code[3], 0xD7);
-
+    // `data` holds the instruction word little-endian.
+    assert_eq!(inc.get_data().as_slice(), 0x023100D7u32.to_le_bytes());
 }
