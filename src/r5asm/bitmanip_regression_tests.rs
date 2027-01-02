@@ -119,6 +119,36 @@ fn bitmanip_rev8_round_trips_without_serializing_fixed_immediate() {
 }
 
 #[test]
+fn bitmanip_zbb_bit_counts_round_trip_without_serializing_fixed_immediates() {
+    let cases = [
+        ("clz x31, x30", 0x600f1f93),
+        ("ctz x31, x30", 0x601f1f93),
+        ("cpop x31, x30", 0x602f1f93),
+    ];
+    let widths = [32, 64];
+    let rendered = widths.map(|width| {
+        let mut config = CodeGenConfiguration::default();
+        config.set_build_target(width / 8);
+        cases.map(|(source, _)| {
+            let instructions = Instruction::from_string(source, &mut config).unwrap();
+            assert_eq!(instructions.len(), 1, "{source} at RV{width}");
+            instructions[0].generate_code_string()
+        })
+    });
+    let expected = cases.map(|(source, _)| source.to_owned());
+    assert_eq!(rendered, [expected.clone(), expected]);
+
+    for (width, texts) in widths.into_iter().zip(rendered) {
+        let mut config = CodeGenConfiguration::default();
+        config.set_build_target(width / 8);
+        for ((source, word), text) in cases.into_iter().zip(texts) {
+            assert_eq!(first_word(&text, width), word, "{source} at RV{width}");
+            assert!(Instruction::from_string(&format!("{source}, 0"), &mut config).is_err());
+        }
+    }
+}
+
+#[test]
 fn bitmanip_th_rev_round_trips_with_same_word_on_rv32_and_rv64() {
     let source = "th.rev x28, x29";
     let options = ".option arch, +xtheadba, +xtheadbb\n.option arch, -xtheadba, -xtheadbb\n.option arch, +xtheadbb\n";
