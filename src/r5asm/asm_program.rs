@@ -1960,7 +1960,8 @@ impl AsmProgram {
 
         let labels = self.get_labels()?;
         let has_htif_pair = labels.get("tohost").is_some() && labels.get("fromhost").is_some();
-        if config.get_linker_config().get_enable_htif() || has_htif_pair {
+        let linker = config.get_linker_config();
+        if !linker.get_strip_symbols() || linker.get_enable_htif() || has_htif_pair {
             super::elf_section::static_symtab::attach_static_symtab(
                 &mut elf_file,
                 self,

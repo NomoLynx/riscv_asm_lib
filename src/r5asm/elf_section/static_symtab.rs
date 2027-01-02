@@ -5,6 +5,7 @@ use super::super::{
     asm_program::AsmProgram,
     elf_file::ElfFile,
     elf_section::SectionType,
+    object_file::{NativeSymbol, NativeSymbolDefinition, NativeSymbolKind},
 };
 
 const SHT_NULL: u32 = 0;
@@ -19,6 +20,7 @@ const SHF_EXECINSTR: u64 = 0x4;
 
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
+const STB_WEAK: u8 = 2;
 
 const STT_NOTYPE: u8 = 0;
 const STT_OBJECT: u8 = 1;
@@ -54,6 +56,12 @@ struct StaticSymSpec {
     shndx: u16,
     value: u64,
     size: u64,
+}
+
+/// A defined symbol of a linked object and its final virtual address.
+pub(crate) struct LinkedSymbol<'a> {
+    pub symbol: &'a NativeSymbol,
+    pub address: u64,
 }
 
 #[derive(Default)]
@@ -99,6 +107,174 @@ fn align_up(value: usize, align: usize) -> usize {
     }
 }
 
+/// Section headers for the loadable segments of a static executable.
+struct LoadableSections {
+    sections: Vec<StaticSectionSpec>,
+    shndx_by_type: LoadableShndx,
+    section_syms: Vec<(u16, u64)>,
+    segments_end: usize,
+}
+
+impl LoadableSections {
+    fn from_elf(elf_file: &ElfFile, is_elf32: bool) -> Result<Self, AsmError> {
+        let program_headers = elf_file.layout_program_headers();
+        let segments_end = elf_file
+            .serialized_segments_end(&program_headers, is_elf32)
+            .map_err(|msg| AsmError::GeneralError((file!(), line!()).into(), msg))?;
+
+        let mut sections: Vec<StaticSectionSpec> = Vec::new();
+        sections.push(StaticSectionSpec {
+            name: "",
+            sh_type: SHT_NULL,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size: 0,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 0,
+            sh_entsize: 0,
+        });
+
+        let mut shndx_by_type = LoadableShndx::default();
+        let mut section_syms: Vec<(u16, u64)> = Vec::new();
+
+        for phdr in &program_headers {
+            if phdr.get_segment_type() != PT_LOAD {
+                continue;
+            }
+            let flags = phdr.get_segment_flags();
+            let vaddr = phdr.get_virtual_address();
+            let foff = phdr.get_file_offset();
+            let filesz = phdr.get_file_size();
+            let memsz = phdr.get_memory_size();
+
+            let spec = if flags == PF_R_X && memsz > 0 {
+                let idx = sections.len() as u16;
+                shndx_by_type.text.get_or_insert(idx);
+                section_syms.push((idx, vaddr));
+                Some(StaticSectionSpec {
+                    name: ".text",
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                    sh_addr: vaddr,
+                    sh_offset: foff,
+                    sh_size: filesz,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_addralign: 4,
+                    sh_entsize: 0,
+                })
+            } else if flags == PF_R_W && filesz > 0 {
+                let idx = sections.len() as u16;
+                shndx_by_type.data.get_or_insert(idx);
+                section_syms.push((idx, vaddr));
+                Some(StaticSectionSpec {
+                    name: ".data",
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC | SHF_WRITE,
+                    sh_addr: vaddr,
+                    sh_offset: foff,
+                    sh_size: filesz,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_addralign: 64,
+                    sh_entsize: 0,
+                })
+            } else if flags == PF_R_W && filesz == 0 && memsz > 0 {
+                let idx = sections.len() as u16;
+                shndx_by_type.bss.get_or_insert(idx);
+                section_syms.push((idx, vaddr));
+                Some(StaticSectionSpec {
+                    name: ".bss",
+                    sh_type: SHT_NOBITS,
+                    sh_flags: SHF_ALLOC | SHF_WRITE,
+                    sh_addr: vaddr,
+                    sh_offset: foff,
+                    sh_size: memsz,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_addralign: 8,
+                    sh_entsize: 0,
+                })
+            } else if flags == PF_R && memsz > 0 {
+                let idx = sections.len() as u16;
+                shndx_by_type.rodata.get_or_insert(idx);
+                section_syms.push((idx, vaddr));
+                Some(StaticSectionSpec {
+                    name: ".rodata",
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC,
+                    sh_addr: vaddr,
+                    sh_offset: foff,
+                    sh_size: filesz,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_addralign: 8,
+                    sh_entsize: 0,
+                })
+            } else {
+                None
+            };
+
+            if let Some(s) = spec {
+                sections.push(s);
+            }
+
+            // Zero-fill appended to a writable segment is its own `.bss`.
+            if flags == PF_R_W && filesz > 0 && memsz > filesz {
+                let idx = sections.len() as u16;
+                shndx_by_type.bss.get_or_insert(idx);
+                section_syms.push((idx, vaddr + filesz));
+                sections.push(StaticSectionSpec {
+                    name: ".bss",
+                    sh_type: SHT_NOBITS,
+                    sh_flags: SHF_ALLOC | SHF_WRITE,
+                    sh_addr: vaddr + filesz,
+                    sh_offset: foff + filesz,
+                    sh_size: memsz - filesz,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_addralign: 8,
+                    sh_entsize: 0,
+                });
+            }
+        }
+
+        Ok(Self { sections, shndx_by_type, section_syms, segments_end })
+    }
+
+    /// The allocated section holding `address` (or ending there), else `SHN_ABS`.
+    fn section_containing(&self, address: u64) -> u16 {
+        let allocated = || self.sections.iter().enumerate().filter(|(_, s)| s.sh_flags & SHF_ALLOC != 0);
+        allocated()
+            .find(|(_, s)| address >= s.sh_addr && address - s.sh_addr < s.sh_size)
+            .or_else(|| allocated().find(|(_, s)| s.sh_addr + s.sh_size == address))
+            .map_or(SHN_ABS, |(index, _)| index as u16)
+    }
+
+    /// `STN_UNDEF` followed by one `STT_SECTION` symbol per loadable section.
+    fn local_symbols(&self) -> Vec<StaticSymSpec> {
+        let mut symbols = vec![StaticSymSpec {
+            name: String::new(),
+            bind: STB_LOCAL,
+            sym_type: STT_NOTYPE,
+            shndx: 0,
+            value: 0,
+            size: 0,
+        }];
+        symbols.extend(self.section_syms.iter().map(|&(shndx, value)| StaticSymSpec {
+            name: String::new(),
+            bind: STB_LOCAL,
+            sym_type: STT_SECTION,
+            shndx,
+            value,
+            size: 0,
+        }));
+        symbols
+    }
+}
+
 /// Build and attach static ELF section headers (`.text`, `.data`, optional `.bss`/`.rodata`,
 /// `.shstrtab`, `.strtab`, `.symtab`) and symbol table entries onto `elf_file` for ELF64 or ELF32.
 pub(crate) fn attach_static_symtab(
@@ -106,110 +282,7 @@ pub(crate) fn attach_static_symtab(
     program: &AsmProgram,
     is_elf32: bool,
 ) -> Result<(), AsmError> {
-    let program_headers = elf_file.layout_program_headers();
-    let segments_end = elf_file
-        .serialized_segments_end(&program_headers, is_elf32)
-        .map_err(|msg| AsmError::GeneralError((file!(), line!()).into(), msg))?;
-
-    let mut sections: Vec<StaticSectionSpec> = Vec::new();
-    sections.push(StaticSectionSpec {
-        name: "",
-        sh_type: SHT_NULL,
-        sh_flags: 0,
-        sh_addr: 0,
-        sh_offset: 0,
-        sh_size: 0,
-        sh_link: 0,
-        sh_info: 0,
-        sh_addralign: 0,
-        sh_entsize: 0,
-    });
-
-    let mut shndx_by_type = LoadableShndx::default();
-    let mut loadable_section_syms: Vec<(u16, u64)> = Vec::new();
-
-    for phdr in &program_headers {
-        if phdr.get_segment_type() != PT_LOAD {
-            continue;
-        }
-        let flags = phdr.get_segment_flags();
-        let vaddr = phdr.get_virtual_address();
-        let foff = phdr.get_file_offset();
-        let filesz = phdr.get_file_size();
-        let memsz = phdr.get_memory_size();
-
-        let spec = if flags == PF_R_X && memsz > 0 {
-            let idx = sections.len() as u16;
-            shndx_by_type.text.get_or_insert(idx);
-            loadable_section_syms.push((idx, vaddr));
-            Some(StaticSectionSpec {
-                name: ".text",
-                sh_type: SHT_PROGBITS,
-                sh_flags: SHF_ALLOC | SHF_EXECINSTR,
-                sh_addr: vaddr,
-                sh_offset: foff,
-                sh_size: filesz,
-                sh_link: 0,
-                sh_info: 0,
-                sh_addralign: 4,
-                sh_entsize: 0,
-            })
-        } else if flags == PF_R_W && filesz > 0 {
-            let idx = sections.len() as u16;
-            shndx_by_type.data.get_or_insert(idx);
-            loadable_section_syms.push((idx, vaddr));
-            Some(StaticSectionSpec {
-                name: ".data",
-                sh_type: SHT_PROGBITS,
-                sh_flags: SHF_ALLOC | SHF_WRITE,
-                sh_addr: vaddr,
-                sh_offset: foff,
-                sh_size: filesz,
-                sh_link: 0,
-                sh_info: 0,
-                sh_addralign: 64,
-                sh_entsize: 0,
-            })
-        } else if flags == PF_R_W && filesz == 0 && memsz > 0 {
-            let idx = sections.len() as u16;
-            shndx_by_type.bss.get_or_insert(idx);
-            loadable_section_syms.push((idx, vaddr));
-            Some(StaticSectionSpec {
-                name: ".bss",
-                sh_type: SHT_NOBITS,
-                sh_flags: SHF_ALLOC | SHF_WRITE,
-                sh_addr: vaddr,
-                sh_offset: foff,
-                sh_size: memsz,
-                sh_link: 0,
-                sh_info: 0,
-                sh_addralign: 8,
-                sh_entsize: 0,
-            })
-        } else if flags == PF_R && memsz > 0 {
-            let idx = sections.len() as u16;
-            shndx_by_type.rodata.get_or_insert(idx);
-            loadable_section_syms.push((idx, vaddr));
-            Some(StaticSectionSpec {
-                name: ".rodata",
-                sh_type: SHT_PROGBITS,
-                sh_flags: SHF_ALLOC,
-                sh_addr: vaddr,
-                sh_offset: foff,
-                sh_size: filesz,
-                sh_link: 0,
-                sh_info: 0,
-                sh_addralign: 8,
-                sh_entsize: 0,
-            })
-        } else {
-            None
-        };
-
-        if let Some(s) = spec {
-            sections.push(s);
-        }
-    }
+    let tables = LoadableSections::from_elf(elf_file, is_elf32)?;
 
     // Count normal labels across all sections so only unambiguous local labels are emitted.
     let mut label_counts: HashMap<String, usize> = HashMap::new();
@@ -223,34 +296,13 @@ pub(crate) fn attach_static_symtab(
         }
     }
 
-    let mut local_syms: Vec<StaticSymSpec> = Vec::new();
-    // Symbol [0]: STN_UNDEF
-    local_syms.push(StaticSymSpec {
-        name: String::new(),
-        bind: STB_LOCAL,
-        sym_type: STT_NOTYPE,
-        shndx: 0,
-        value: 0,
-        size: 0,
-    });
-    // Local STT_SECTION symbols for each loadable section
-    for (shndx, vaddr) in &loadable_section_syms {
-        local_syms.push(StaticSymSpec {
-            name: String::new(),
-            bind: STB_LOCAL,
-            sym_type: STT_SECTION,
-            shndx: *shndx,
-            value: *vaddr,
-            size: 0,
-        });
-    }
-
+    let mut local_syms = tables.local_symbols();
     let mut global_syms: Vec<StaticSymSpec> = Vec::new();
     let mut seen_globals: HashSet<String> = HashSet::new();
 
     for section in program.get_sections() {
         let sec_type = section.get_section_type();
-        let shndx = shndx_by_type.get(&sec_type).unwrap_or(SHN_ABS);
+        let shndx = tables.shndx_by_type.get(&sec_type).unwrap_or(SHN_ABS);
 
         for entry in section.get_label_offset_table().entries() {
             if !entry.get_label().is_normal() {
@@ -290,7 +342,7 @@ pub(crate) fn attach_static_symtab(
 
     for section in program.get_sections() {
         let sec_type = section.get_section_type();
-        let shndx = shndx_by_type.get(&sec_type).unwrap_or(SHN_ABS);
+        let shndx = tables.shndx_by_type.get(&sec_type).unwrap_or(SHN_ABS);
 
         for entry in section.get_label_offset_table().entries() {
             if !entry.get_label().is_normal() {
@@ -320,6 +372,62 @@ pub(crate) fn attach_static_symtab(
         }
     }
 
+    write_static_sections(elf_file, tables, local_syms, global_syms, is_elf32)
+}
+
+/// Attach static section headers and `.symtab` entries for an executable
+/// linked from relocatable objects.
+pub(crate) fn attach_linked_symtab(
+    elf_file: &mut ElfFile,
+    symbols: &[LinkedSymbol<'_>],
+    is_elf32: bool,
+) -> Result<(), AsmError> {
+    let tables = LoadableSections::from_elf(elf_file, is_elf32)?;
+    let mut local_syms = tables.local_symbols();
+    let mut global_syms: Vec<StaticSymSpec> = Vec::new();
+    for linked in symbols {
+        let symbol = linked.symbol;
+        let shndx = match symbol.definition {
+            NativeSymbolDefinition::Undefined => continue,
+            NativeSymbolDefinition::Absolute(_) => SHN_ABS,
+            NativeSymbolDefinition::Section(..) => tables.section_containing(linked.address),
+        };
+        let (bind, into) = if symbol.local {
+            (STB_LOCAL, &mut local_syms)
+        } else if symbol.weak {
+            (STB_WEAK, &mut global_syms)
+        } else {
+            (STB_GLOBAL, &mut global_syms)
+        };
+        into.push(StaticSymSpec {
+            name: symbol.name.clone(),
+            bind,
+            sym_type: match symbol.kind {
+                // Objects type every text label as a function; only sized locals are functions.
+                NativeSymbolKind::Function if symbol.local && symbol.size == 0 => STT_NOTYPE,
+                NativeSymbolKind::Function => STT_FUNC,
+                NativeSymbolKind::Data => STT_OBJECT,
+                NativeSymbolKind::Other => STT_NOTYPE,
+            },
+            shndx,
+            value: linked.address,
+            size: symbol.size,
+        });
+    }
+    // HashMap-driven callers have no stable order, so sort for reproducible bytes.
+    global_syms.sort_by(|left, right| left.name.cmp(&right.name));
+
+    write_static_sections(elf_file, tables, local_syms, global_syms, is_elf32)
+}
+
+fn write_static_sections(
+    elf_file: &mut ElfFile,
+    tables: LoadableSections,
+    local_syms: Vec<StaticSymSpec>,
+    global_syms: Vec<StaticSymSpec>,
+    is_elf32: bool,
+) -> Result<(), AsmError> {
+    let LoadableSections { mut sections, segments_end, .. } = tables;
     let first_global_idx = local_syms.len() as u32;
     let mut all_syms = local_syms;
     all_syms.extend(global_syms);
@@ -766,6 +874,30 @@ tohost:
             assert_eq!(words[14..17], tail, "immediate form, target {target}");
             let error = format!("{:?}", build_with_htif(src, target, false).unwrap_err());
             assert!(error.contains("`tohost` is not defined") && error.contains("enable_htif"), "{error}");
+        }
+    }
+
+    #[test]
+    fn static_executables_carry_symbols_unless_stripped() {
+        use object::{Object, ObjectSymbol};
+        let src = ".text\n_start:\n    li a7, 93\n    ecall\n";
+        for target in [4u8, 8] {
+            let elf = build_with_htif(src, target, false).unwrap();
+            let file = object::File::parse(elf.as_slice()).unwrap();
+            let start = file.symbols().find(|symbol| symbol.name() == Ok("_start")).unwrap();
+            assert!(start.is_global(), "target {target}");
+            assert_eq!(start.address(), file.entry(), "target {target}");
+
+            let mut cfg = CodeGenConfiguration::default();
+            cfg.set_build_target(target);
+            cfg.get_linker_config_mut().set_xlen(target * 8);
+            cfg.get_linker_config_mut().set_strip_symbols(true);
+            let mut program = parse_asm(src, &mut cfg).unwrap();
+            program.second_round(&mut cfg).unwrap();
+            program.third_round().unwrap();
+            let stripped = program.generate_binary(&mut cfg).unwrap();
+            let shnum = if target == 4 { &stripped[48..50] } else { &stripped[60..62] };
+            assert_eq!(shnum, [0, 0], "target {target}");
         }
     }
 
