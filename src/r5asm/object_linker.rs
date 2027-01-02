@@ -5,10 +5,10 @@ use super::elf_file::ElfFile;
 use super::linker_layout::packed_address;
 use super::elf_section::static_symtab::{attach_linked_symtab, LinkedSymbol};
 use super::object_file::{
-    NativeObject, NativeRelocation, NativeSectionKind, NativeSymbol, NativeSymbolDefinition,
-    NativeSymbolKind,
+    NativeObject, NativeRelocation, NativeSection, NativeSectionKind, NativeSymbol,
+    NativeSymbolDefinition, NativeSymbolKind,
 };
-use super::section_edit::{apply_alignment, shrink_calls};
+use super::section_edit::{apply_alignment, shrink_calls, use_global_pointer};
 
 pub(crate) fn align(value: u64, alignment: u64) -> Result<u64, String> {
     if !alignment.is_power_of_two() {
@@ -24,6 +24,18 @@ pub(crate) fn grow_zeroed(bytes: &mut Vec<u8>, size: u64) -> Result<(), String> 
     bytes.try_reserve(size - bytes.len()).map_err(|error| format!("Object link: cannot allocate section: {error}"))?;
     bytes.resize(size, 0);
     Ok(())
+}
+
+fn append_section(group: &mut Vec<u8>, section: &NativeSection) -> Result<u64, String> {
+    let offset = align(group.len() as u64, section.alignment)?;
+    grow_zeroed(group, offset)?;
+    let end = offset.checked_add(section.size).ok_or("Object link: section size overflow")?;
+    if section.data.len() as u64 > section.size {
+        return Err("Object link: data exceeds its section size".to_string());
+    }
+    group.extend_from_slice(&section.data);
+    grow_zeroed(group, end)?;
+    Ok(offset)
 }
 
 /// Resolve global definitions to the winning `(object index, symbol index)`.
@@ -84,6 +96,13 @@ pub(crate) struct ObjectLayout {
     alignments: [u64; 3],
     zero_fill_size: u64,
     init_array_offsets: Option<(u64, u64)>,
+    /// Data group offset of `.sdata`/`.sbss`, around which `__global_pointer$` is placed.
+    small_data_offset: u64,
+}
+
+fn is_small_data(name: &str) -> bool {
+    [".sdata", ".sbss"].iter().any(|prefix| name.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
 }
 
 enum BssPlacement {
@@ -104,9 +123,11 @@ impl ObjectLayout {
             locations: Vec::new(), bases: [0; 3], alignments: [16, 64, 64],
             zero_fill_size: 0,
             init_array_offsets: None,
+            small_data_offset: 0,
         };
         let mut bss_sections = Vec::new();
         let mut init_arrays = Vec::new();
+        let mut small_data = Vec::new();
         for (object_index, object) in objects.iter().enumerate() {
             let mut locations = Vec::with_capacity(object.sections.len());
             for (section_index, section) in object.sections.iter().enumerate() {
@@ -140,14 +161,14 @@ impl ObjectLayout {
                     bss_sections.push((object_index, section_index));
                     continue;
                 }
-                let offset = align(layout.groups[group].len() as u64, section.alignment)?;
-                grow_zeroed(&mut layout.groups[group], offset)?;
-                let end = offset.checked_add(section.size).ok_or("Object link: section size overflow")?;
-                if section.data.len() as u64 > section.size {
-                    return Err("Object link: data exceeds its section size".to_string());
+                if matches!(bss_placement, BssPlacement::ZeroFillTail) && section.kind == NativeSectionKind::Data
+                    && is_small_data(&section.name)
+                {
+                    locations.push((group, 0));
+                    small_data.push((object_index, section_index));
+                    continue;
                 }
-                layout.groups[group].extend_from_slice(&section.data);
-                grow_zeroed(&mut layout.groups[group], end)?;
+                let offset = append_section(&mut layout.groups[group], section)?;
                 locations.push((group, offset));
             }
             layout.locations.push(locations);
@@ -165,6 +186,14 @@ impl ObjectLayout {
             }
             layout.init_array_offsets = Some((begin, data.len() as u64));
         }
+        let mut small_start = None;
+        for (object_index, section_index) in small_data {
+            let offset = append_section(&mut layout.groups[2], &objects[object_index].sections[section_index])?;
+            layout.locations[object_index][section_index].1 = offset;
+            small_start.get_or_insert(offset);
+        }
+        // Small zero-fill follows small initialized data, within reach of `gp`.
+        bss_sections.sort_by_key(|&(object, section)| !is_small_data(&objects[object].sections[section].name));
         let data_size = layout.groups[2].len() as u64;
         let mut memory_size = data_size;
         for (object_index, section_index) in bss_sections {
@@ -172,7 +201,11 @@ impl ObjectLayout {
             let offset = align(memory_size, section.alignment)?;
             layout.locations[object_index][section_index].1 = offset;
             memory_size = offset.checked_add(section.size).ok_or("Object link: BSS size overflow")?;
+            if is_small_data(&section.name) {
+                small_start.get_or_insert(offset);
+            }
         }
+        layout.small_data_offset = small_start.unwrap_or(0);
         layout.zero_fill_size = memory_size - data_size;
         layout.place(text_base)?;
         Ok(layout)
@@ -265,6 +298,63 @@ pub(crate) fn relax_calls<'a>(
     Ok(objects)
 }
 
+const GLOBAL_POINTER: &str = "__global_pointer$";
+/// `auipc gp, 0; addi gp, gp, 0`, patched to load `__global_pointer$` in the entry stub.
+const GP_SETUP: [u8; 8] = [0x97, 0x01, 0, 0, 0x93, 0x81, 0x01, 0];
+
+/// Whether startup code computes `__global_pointer$` into `gp`.
+fn loads_global_pointer(object: &NativeObject) -> bool {
+    object.relocations.iter().any(|relocation| {
+        matches!(relocation.kind, object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_HI20)
+            && object.symbols.get(relocation.symbol).is_some_and(|symbol| !symbol.local && symbol.name == GLOBAL_POINTER)
+            && usize::try_from(relocation.offset).ok()
+                .and_then(|at| object.sections.get(relocation.section)?.data.get(at..at.checked_add(4)?))
+                .is_some_and(|word| (u32::from_le_bytes([word[0], word[1], word[2], word[3]]) >> 7) & 31 == 3)
+    })
+}
+
+/// Replace `R_RISCV_RELAX` PC-relative groups whose data lies within 2 KiB of `__global_pointer$`
+/// with `gp`-relative low halves. Only a `_start` that loads `gp`, or the entry stub, allows this.
+fn relax_gp<'a>(
+    objects: &'a [NativeObject], globals: &BTreeMap<String, (usize, usize)>, has_start: bool,
+) -> Result<Cow<'a, [NativeObject]>, String> {
+    let is_group = |r: &NativeRelocation| r.relax && r.kind == object::elf::R_RISCV_PCREL_HI20;
+    if globals.contains_key(GLOBAL_POINTER) || (has_start && !objects.iter().any(loads_global_pointer))
+        || !objects.iter().any(|object| object.relocations.iter().any(is_group))
+    {
+        return Ok(Cow::Borrowed(objects));
+    }
+    // Data placement does not depend on the code, so one layout decides every group.
+    let layout = ObjectLayout::build(objects, &[], 0x11000, BssPlacement::ZeroFillTail)?;
+    let global_pointer = i128::from(layout.small_data_offset) + 0x800;
+    let reachable = |object: usize, relocation: &NativeRelocation| {
+        let Some(item) = objects[object].symbols.get(relocation.symbol) else { return false; };
+        let Some((object, symbol)) = (if item.local { Some((object, relocation.symbol)) }
+            else { globals.get(&item.name).copied() }) else { return false; };
+        let NativeSymbolDefinition::Section(section, value) = objects[object].symbols[symbol].definition else { return false; };
+        if !matches!(objects[object].sections[section].kind, NativeSectionKind::Data | NativeSectionKind::Bss) {
+            return false;
+        }
+        let offset = i128::from(layout.locations[object][section].1) + i128::from(value) + i128::from(relocation.addend);
+        (-2048..=2047).contains(&(offset - global_pointer))
+    };
+    let mut result = Cow::Borrowed(objects);
+    let mut relaxed = 0;
+    for (object_index, object) in objects.iter().enumerate() {
+        let highs = object.relocations.iter().enumerate()
+            .filter(|(_, r)| is_group(r) && reachable(object_index, r))
+            .map(|(index, _)| index).collect::<Vec<_>>();
+        if !highs.is_empty() {
+            relaxed += use_global_pointer(&mut result.to_mut()[object_index], &highs)?;
+        }
+    }
+    // Each rewritten group saves one instruction; the entry stub spends `GP_SETUP` to load `gp`.
+    if relaxed == 0 || (!has_start && relaxed * 4 <= GP_SETUP.len()) {
+        return Ok(Cow::Borrowed(objects));
+    }
+    Ok(result)
+}
+
 /// Link standard RV64 LP64D relocatable objects using the project's native ELF writer.
 /// The executable carries section headers and `.symtab`, as GNU `ld` output does.
 pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
@@ -302,9 +392,15 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
     if !has_start && main.is_none() {
         return Err("Object link: executable requires '_start' or 'main'".to_string());
     }
-    let prefix = if has_start { Vec::new() } else { c_entry_stub() };
+    let gp_relaxed = relax_gp(objects, &globals, has_start)?;
+    let set_gp = !has_start && matches!(gp_relaxed, Cow::Owned(_));
+    let (prefix, call_offset) = match (has_start, set_gp) {
+        (true, _) => (Vec::new(), 0),
+        (false, false) => (c_entry_stub(), C_ENTRY_CALL_OFFSET),
+        (false, true) => ([GP_SETUP.as_slice(), &c_entry_stub()].concat(), GP_SETUP.len() + C_ENTRY_CALL_OFFSET),
+    };
     // Shorten relaxable calls while alignment still has its worst-case padding, then trim it.
-    let relaxed = relax_calls(objects,
+    let relaxed = relax_calls(&gp_relaxed,
         |objects| ObjectLayout::build(objects, &prefix, 0x11000, BssPlacement::ZeroFillTail),
         |layout, objects, object, relocation| match code_definition(objects, &globals, object, relocation.symbol) {
             Some((object, symbol)) => Ok(layout.local_address(objects, object, symbol)?.checked_add_signed(relocation.addend)),
@@ -345,7 +441,7 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
         .ok_or("Object link: writable data address overflow")?;
     let memory_end = bss_start.checked_add(layout.zero_fill_size)
         .ok_or("Object link: BSS address overflow")?;
-    let global_pointer = data_base.checked_add(0x800)
+    let global_pointer = data_base.checked_add(layout.small_data_offset).and_then(|base| base.checked_add(0x800))
         .ok_or("Object link: global pointer address overflow")?;
     let symbol_address = |layout: &ObjectLayout, object_index: usize, symbol_index: usize| -> Result<u64, String> {
         let symbol = objects[object_index].symbols.get(symbol_index)
@@ -419,6 +515,7 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
                 | object::elf::R_RISCV_CALL_PLT | object::elf::R_RISCV_JAL | object::elf::R_RISCV_BRANCH
                 | object::elf::R_RISCV_RVC_BRANCH | object::elf::R_RISCV_RVC_JUMP
                 | object::elf::R_RISCV_32_PCREL => absolute - i128::from(place),
+                object::elf::R_RISCV_GPREL_I | object::elf::R_RISCV_GPREL_S => absolute - i128::from(global_pointer),
                 _ => absolute,
             };
             patch_relocation(&mut layout.groups[group], usize::try_from(at).map_err(|_| "Object link: offset exceeds host range")?, relocation, value)?;
@@ -430,10 +527,17 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
     } else {
         let (object, symbol) = main.ok_or("Object link: main disappeared")?;
         let main_address = layout.local_address(objects, object, symbol)?;
-        let call = NativeRelocation { section: 0, offset: C_ENTRY_CALL_OFFSET as u64, symbol: 0, kind: object::elf::R_RISCV_CALL, addend: 0, relax: false };
         let text_base = layout.bases[0];
-        patch_relocation(&mut layout.groups[0], C_ENTRY_CALL_OFFSET, &call,
-            i128::from(main_address) - i128::from(text_base + C_ENTRY_CALL_OFFSET as u64))?;
+        if set_gp {
+            let value = i128::from(global_pointer) - i128::from(text_base);
+            for (offset, kind) in [(0, object::elf::R_RISCV_PCREL_HI20), (4, object::elf::R_RISCV_PCREL_LO12_I)] {
+                let load = NativeRelocation { section: 0, offset: offset as u64, symbol: 0, kind, addend: 0, relax: false };
+                patch_relocation(&mut layout.groups[0], offset, &load, value)?;
+            }
+        }
+        let call = NativeRelocation { section: 0, offset: call_offset as u64, symbol: 0, kind: object::elf::R_RISCV_CALL, addend: 0, relax: false };
+        patch_relocation(&mut layout.groups[0], call_offset, &call,
+            i128::from(main_address) - i128::from(text_base + call_offset as u64))?;
         text_base
     };
     let mut output = ElfFile::new();
@@ -493,6 +597,7 @@ pub(crate) fn relocation_width(kind: object::elf::RelocationType) -> Result<usiz
         | object::elf::R_RISCV_PCREL_HI20 | object::elf::R_RISCV_PCREL_LO12_I
         | object::elf::R_RISCV_PCREL_LO12_S | object::elf::R_RISCV_HI20
         | object::elf::R_RISCV_LO12_I | object::elf::R_RISCV_LO12_S | object::elf::R_RISCV_GOT_HI20
+        | object::elf::R_RISCV_GPREL_I | object::elf::R_RISCV_GPREL_S
         | object::elf::R_RISCV_32_PCREL | object::elf::R_RISCV_ADD32 | object::elf::R_RISCV_SUB32 => Ok(4),
         object::elf::R_RISCV_RVC_BRANCH | object::elf::R_RISCV_RVC_JUMP
         | object::elf::R_RISCV_ADD16 | object::elf::R_RISCV_SUB16 => Ok(2),
@@ -536,6 +641,11 @@ pub(crate) fn patch_relocation(bytes: &mut [u8], at: usize, relocation: &NativeR
     if width == 2 {
         return patch_compressed(data, relocation.kind, value);
     }
+    if matches!(relocation.kind, object::elf::R_RISCV_GPREL_I | object::elf::R_RISCV_GPREL_S)
+        && !(-2048..=2047).contains(&value)
+    {
+        return Err("Object link: gp-relative target is out of range".to_string());
+    }
     let mut word = u32::from_le_bytes(data[..4].try_into().map_err(|_| "Object link: missing instruction")?);
     let low = (value & 0xfff) as u32;
     match relocation.kind {
@@ -551,10 +661,10 @@ pub(crate) fn patch_relocation(bytes: &mut [u8], at: usize, relocation: &NativeR
                 data[4..8].copy_from_slice(&((second & 0x000fffff) | (low << 20)).to_le_bytes());
             }
         }
-        object::elf::R_RISCV_LO12_I | object::elf::R_RISCV_PCREL_LO12_I => {
+        object::elf::R_RISCV_LO12_I | object::elf::R_RISCV_PCREL_LO12_I | object::elf::R_RISCV_GPREL_I => {
             word = (word & 0x000fffff) | (low << 20);
         }
-        object::elf::R_RISCV_LO12_S | object::elf::R_RISCV_PCREL_LO12_S => {
+        object::elf::R_RISCV_LO12_S | object::elf::R_RISCV_PCREL_LO12_S | object::elf::R_RISCV_GPREL_S => {
             word = (word & !0xfe000f80) | ((low >> 5) << 25) | ((low & 31) << 7);
         }
         object::elf::R_RISCV_JAL => {
@@ -658,6 +768,58 @@ mod tests {
         let immediate = ((word >> 31) << 20) | (((word >> 12) & 0xff) << 12) | (((word >> 20) & 1) << 11)
             | (((word >> 21) & 0x3ff) << 1);
         address.wrapping_add_signed(i64::from((immediate as i32) << 11 >> 11))
+    }
+
+    #[test]
+    fn gp_relaxation_needs_startup_to_load_gp() {
+        let body = "la t0, value\n lw a1, value\n sw a1, other, t1\n ret\n\
+                    .data\n .align 3\nvalue:\n .dword 7\nother:\n .word 0\n";
+        let link = |prologue: &str| {
+            let entry = assemble(&format!(".text\n_start:\n {prologue}{body}"), &["_start"]);
+            let output = link_objects(&[entry]).unwrap();
+            let elf = object::File::parse(output.as_slice()).unwrap();
+            let (text_base, text) = segment_bytes(&elf, object::elf::PF_X);
+            let (data_base, _) = segment_bytes(&elf, object::elf::PF_W);
+            (text_base, instruction_words(&text), data_base)
+        };
+        let (_, words, _) = link("");
+        assert_eq!(words.len(), 7, "without a gp load every pair keeps its auipc");
+
+        let (text_base, words, data_base) = link(".option push\n .option norelax\n la gp, __global_pointer$\n .option pop\n ");
+        let global_pointer = text_base.wrapping_add((words[0] & 0xffff_f000) as i32 as u64)
+            .wrapping_add((words[1] as i32 >> 20) as u64);
+        assert_eq!(global_pointer, data_base + 0x800);
+        // addi t0, gp, -2048; lw a1, -2048(gp); sw a1, -2040(gp); ret
+        assert_eq!(words[2..], [0x8001_8293, 0x8001_a583, 0x80b1_a423, 0x0000_8067]);
+    }
+
+    #[test]
+    fn entry_stub_loads_gp_only_when_relaxation_saves_more_than_its_setup() {
+        let link = |accesses: &str| {
+            let program = assemble(
+                &format!(".text\nmain:\n {accesses} ret\n.data\nvalue:\n .word 42\nother:\n .word 1\nthird:\n .word 2\n"),
+                &["main"],
+            );
+            let output = link_objects(&[program]).unwrap();
+            let elf = object::File::parse(output.as_slice()).unwrap();
+            let (text_base, text) = segment_bytes(&elf, object::elf::PF_X);
+            let (data_base, _) = segment_bytes(&elf, object::elf::PF_W);
+            (text_base, instruction_words(&text), data_base)
+        };
+        let (_, words, _) = link("la t0, value\n lw a0, 0(t0)\n");
+        assert_eq!(words[0], 0x0001_3503, "one access would not repay loading gp");
+
+        let (text_base, words, data_base) = link("la t0, value\n lw a0, 0(t0)\n lw a1, other\n lw a2, third\n");
+        let global_pointer = text_base.wrapping_add((words[0] & 0xffff_f000) as i32 as u64)
+            .wrapping_add((words[1] as i32 >> 20) as u64);
+        assert_eq!((words[0] & 0xfff, global_pointer), (0x197, data_base + 0x800));
+        let main = jal_or_call_target(text_base + 32, words[8], words[9]);
+        let at = usize::try_from((main - text_base) / 4).unwrap();
+        assert_eq!(words[at], 0x8001_8293, "la becomes addi t0, gp, -2048");
+    }
+
+    fn jal_or_call_target(address: u64, high: u32, low: u32) -> u64 {
+        address.wrapping_add((high & 0xffff_f000) as i32 as u64).wrapping_add((low as i32 >> 20) as u64)
     }
 
     #[test]

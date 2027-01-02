@@ -646,20 +646,31 @@ impl AsmProgram {
         self.linker_relaxable
     }
 
-    /// Object text with relaxable `call`/`tail` pairs is laid out so that a linker may shrink it:
-    /// each alignment reserves its worst-case padding, which the linker trims. Literal PC-relative
-    /// offsets cannot be relocated, so pairs inside their span stay unmarked.
+    /// Object text with relaxable `call`/`tail` or symbol-address pairs is laid out so that a linker
+    /// may shrink it: each alignment reserves its worst-case padding, which the linker trims. Literal
+    /// PC-relative offsets cannot be relocated, so pairs whose deletion they cross stay unmarked.
     fn prepare_linker_relaxation(&mut self) -> Result<(), AsmError> {
         for section in self.sections.iter_mut().filter(|section| section.get_section_type() == SectionType::Text) {
             let items = section.get_all_items();
-            let is = |index: usize, name: &str, rel_fun: &str| items[index].get_inc()
-                .is_some_and(|inc| inc.name.eq_ignore_ascii_case(name)
-                    && inc.rel_fun.as_deref().is_some_and(|value| value.starts_with(rel_fun)));
-            // Only `call`/`tail` and far jumps generate a `jalr` low half without a written anchor.
-            let mut pairs = (1..items.len())
-                .filter(|&index| is(index, "jalr", "%pcrel_lo") && is(index - 1, "auipc", "%pcrel_hi")
-                    && items[index].get_inc().is_some_and(|inc| inc.relaxation_enabled && !inc.indirect_low_anchor))
-                .collect::<Vec<_>>();
+            let rel_fun = |index: usize| items[index].get_inc().and_then(|inc| inc.rel_fun.as_deref()).unwrap_or("");
+            // `(low half, deleted instruction)`: a linker drops a call's `jalr` or an address's `auipc`.
+            let mut pairs = (1..items.len()).filter_map(|index| {
+                let (Some(high), Some(low)) = (items[index - 1].get_inc(), items[index].get_inc()) else { return None; };
+                if !high.name.eq_ignore_ascii_case("auipc") || !low.relaxation_enabled {
+                    return None;
+                }
+                // Only `call`/`tail` and far jumps generate a `jalr` low half without a written anchor.
+                if low.name.eq_ignore_ascii_case("jalr") && !low.indirect_low_anchor
+                    && rel_fun(index).starts_with("%pcrel_lo") && rel_fun(index - 1).starts_with("%pcrel_hi")
+                {
+                    Some((index, index))
+                } else if rel_fun(index) == "%pcrel_lo_la" && rel_fun(index - 1) == "%pcrel_hi_la" {
+                    // `la` and symbol loads or stores use the AUIPC result only in this low half.
+                    Some((index, index - 1))
+                } else {
+                    None
+                }
+            }).collect::<Vec<_>>();
             if pairs.is_empty() {
                 continue;
             }
@@ -694,12 +705,12 @@ impl AsmProgram {
             if unprotectable {
                 pairs.clear();
             }
-            pairs.retain(|&index| {
-                // Relaxation deletes the `jalr`, which must not lie inside a literal span.
-                let (jalr, end) = (items[index].get_offset(), items[index].get_offset() + 4);
-                !literal_spans.iter().any(|&(low, high)| jalr <= high && low < end)
+            pairs.retain(|&(_, deleted)| {
+                let (start, end) = (items[deleted].get_offset(), items[deleted].get_offset() + 4);
+                !literal_spans.iter().any(|&(low, high)| start <= high && low < end)
             });
             let relaxable = !pairs.is_empty();
+            let kept = pairs.iter().flat_map(|&(low, _)| [low - 1, low]).collect::<HashSet<_>>();
             for (index, item) in section.get_all_items_mut().iter_mut().enumerate() {
                 if relaxable {
                     if let Some(power) = item.get_align() {
@@ -712,7 +723,7 @@ impl AsmProgram {
                 }
                 if let Some(inc) = item.get_inc_mut() {
                     // A pair left out of `pairs` is emitted without `R_RISCV_RELAX`.
-                    if inc.name.eq_ignore_ascii_case("jalr") && !pairs.contains(&index) {
+                    if !kept.contains(&index) {
                         inc.relaxation_enabled = false;
                     }
                 }

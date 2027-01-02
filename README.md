@@ -84,6 +84,13 @@ Text with such pairs is emitted as GNU `as` does: `R_RISCV_ALIGN` with worst-cas
 padding and relocations for in-section branches, so GNU `ld` can link it too.
 Pairs that a literal PC-relative offset crosses are left unmarked.
 
+`la`, `lla` and symbol loads and stores also mark their pairs. In a static link
+where `_start` loads `__global_pointer$` into `gp`, or with the `main` entry stub
+(which then loads it), a marked pair addressing data within 2 KiB of
+`__global_pointer$` becomes `gp`-relative. Like GNU `as` output, such objects
+therefore expect `_start` to set `gp` under GNU `ld`; hand-written startup code
+should load it inside `.option norelax`.
+
 RV64 relocatable objects accept `.weak symbol[, ...]`. The static object
 linker uses a strong definition when present and resolves an undefined weak
 reference to zero. References to a weak definition in the same object remain
@@ -298,8 +305,9 @@ writable data before aligned BSS in a single writable load segment. BSS and
 its alignment padding are zero-filled by the loader rather than stored in
 the ELF. When referenced without an input definition, `__bss_start` is the
 first byte after initialized data, `_end` is the end of the writable image,
-and `__global_pointer$` is the writable base plus `0x800`. This fixed layout
-does not implement GNU linker scripts or global-pointer relaxation.
+and `__global_pointer$` is `0x800` past the small data (`.sdata`/`.sbss`,
+placed after other initialized data), or past the writable base without any.
+This fixed layout does not implement GNU linker scripts.
 Static links with explicit `_start` merge RV64 default-priority `.init_array`
 entries in selected object and entry order and resolve `__init_array_start`
 and `__init_array_end` to that table. Startup code must invoke the entries.

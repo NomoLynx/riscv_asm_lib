@@ -367,9 +367,11 @@ pub fn compile_relocatable(
                                     (object::elf::R_RISCV_JAL, name, addend),
                                 None => return Err(object_error(format!("unsupported symbolic instruction operand '{value}'"))),
                             };
+                            let relax = relaxable && instruction.relaxation_enabled
+                                && matches!(instruction.rel_fun.as_deref(), Some("%pcrel_hi_la" | "%pcrel_lo_la"));
                             let symbol = ensure_symbol(&mut result, &mut symbol_indices, &weak_symbols, &relocation.1);
                             result.relocations.push(NativeRelocation {
-                                section: output_index, offset, symbol, kind: relocation.0, addend: relocation.2, relax: false,
+                                section: output_index, offset, symbol, kind: relocation.0, addend: relocation.2, relax,
                             });
                             instruction.set_imm_value("0");
                             instruction.rel_fun = None;

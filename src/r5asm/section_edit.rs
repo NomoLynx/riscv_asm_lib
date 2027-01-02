@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::object_file::{NativeObject, NativeSectionKind, NativeSymbolDefinition};
 use super::object_linker::align;
@@ -40,6 +40,73 @@ pub(crate) fn shrink_calls(object: &mut NativeObject, sites: &[usize]) -> Result
         delete_bytes(object, section, &ranges)?;
     }
     Ok(())
+}
+
+fn instruction_at(object: &NativeObject, section: usize, offset: u64) -> Result<u32, String> {
+    let at = usize::try_from(offset).map_err(|_| "Object link: offset exceeds host range")?;
+    let bytes = object.sections.get(section)
+        .and_then(|section| section.data.get(at..at.checked_add(4)?))
+        .ok_or("Object link: instruction outside its section")?;
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// Rewrite the low halves of each PC-relative group at `highs` to address through `gp`, then
+/// delete its `auipc`, returning the number of groups rewritten. A group stays unless every low
+/// half is relaxable and only uses the `auipc` result as its base register.
+pub(crate) fn use_global_pointer(object: &mut NativeObject, highs: &[usize]) -> Result<usize, String> {
+    const GP: u32 = 3;
+    // Low halves name their AUIPC through a symbol at its address.
+    let mut lows = HashMap::<(usize, u64), Vec<usize>>::new();
+    for (index, relocation) in object.relocations.iter().enumerate() {
+        if matches!(relocation.kind, object::elf::R_RISCV_PCREL_LO12_I | object::elf::R_RISCV_PCREL_LO12_S) {
+            if let Some(NativeSymbolDefinition::Section(section, value)) =
+                object.symbols.get(relocation.symbol).map(|symbol| symbol.definition)
+            {
+                lows.entry((section, value.wrapping_add_signed(relocation.addend))).or_default().push(index);
+            }
+        }
+    }
+    let mut ranges = BTreeMap::<usize, Vec<(u64, u64)>>::new();
+    for &index in highs {
+        let high = object.relocations.get(index).ok_or("Object link: invalid relaxation site")?.clone();
+        let Some(users) = lows.get(&(high.section, high.offset)) else { continue; };
+        let auipc = instruction_at(object, high.section, high.offset)?;
+        let base = (auipc >> 7) & 31;
+        if auipc & 0x7f != 0x17 || base == GP {
+            continue;
+        }
+        let safe = users.iter().all(|&user| {
+            let low = &object.relocations[user];
+            // A store must not also use the address it computes as its source value.
+            low.relax && instruction_at(object, low.section, low.offset)
+                .is_ok_and(|word| (word >> 15) & 31 == base && !(word & 0x7f == 0x23 && (word >> 20) & 31 == base))
+        });
+        if !safe {
+            continue;
+        }
+        for &user in users {
+            let word = instruction_at(object, object.relocations[user].section, object.relocations[user].offset)?;
+            let low = &mut object.relocations[user];
+            let at = low.offset as usize;
+            object.sections[low.section].data[at..at + 4]
+                .copy_from_slice(&((word & !(31 << 15)) | (GP << 15)).to_le_bytes());
+            low.kind = if low.kind == object::elf::R_RISCV_PCREL_LO12_I {
+                object::elf::R_RISCV_GPREL_I
+            } else {
+                object::elf::R_RISCV_GPREL_S
+            };
+            (low.symbol, low.addend, low.relax) = (high.symbol, high.addend, false);
+        }
+        object.relocations[index].kind = object::elf::R_RISCV_NONE;
+        ranges.entry(high.section).or_default().push((high.offset, 4));
+    }
+    object.relocations.retain(|relocation| relocation.kind != object::elf::R_RISCV_NONE);
+    let rewritten = ranges.values().map(Vec::len).sum();
+    for (section, mut ranges) in ranges {
+        ranges.sort_unstable();
+        delete_bytes(object, section, &ranges)?;
+    }
+    Ok(rewritten)
 }
 
 /// Delete `(offset, length)` byte ranges from one section, moving the symbols, relocations and
