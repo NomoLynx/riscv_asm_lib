@@ -16,6 +16,9 @@ pub struct CodeGenConfiguration {
     replace_pseudo_code : bool,
     generate_bin_and_code: bool,
     optimize_to_compact_code: bool,
+    /// Pack the file bytes of later load segments in whole-program executables instead of
+    /// keeping their addresses page aligned.
+    pack_load_segments: bool,
     build_target : BuildTarget,
     linker_config : LinkerConfig,
     note_section : NoteSection,
@@ -100,6 +103,7 @@ impl Default for CodeGenConfiguration {
             replace_pseudo_code: true, 
             generate_bin_and_code : false, 
             optimize_to_compact_code: unsafe { super::OPTIMIZE_TO_COMPACT_CODE },
+            pack_load_segments: unsafe { super::PACK_LOAD_SEGMENTS },
             build_target : 8, 
             note_section : NoteSection::new_tspt(),
             linker_config : LinkerConfig::default(),

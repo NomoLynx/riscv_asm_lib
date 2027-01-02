@@ -98,6 +98,20 @@ Floating-point conversions accept the legal rounding options `rne`, `rtz`,
 than silently using the default encoding. Existing two-operand conversion
 forms retain their previous behavior.
 
+### Segment layout
+
+Loadable segments sit on separate pages. The object linkers pack their file
+bytes: each segment's address shares its file offset's position within a page.
+As with GNU `ld`, data is then not page aligned, so code that needs that must
+say `.align 12`. Data and read-only data keep at least 64-byte alignment and any
+larger `.align`.
+
+Whole-program builds keep page-aligned segments by default, which hand-written
+programs may rely on (for example for page tables at the start of `.data`). Set
+`CodeGenConfiguration::set_pack_load_segments(true)`, or the
+`PACK_LOAD_SEGMENTS` default, to pack them too. `--htif` images and linker
+scripts always keep their addresses.
+
 ---
 
 ## Quick start

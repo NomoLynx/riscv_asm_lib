@@ -244,6 +244,16 @@ pub(crate) fn align_up(value: u64, alignment: u64) -> Option<u64> {
     value.checked_add(value.wrapping_neg() & (alignment - 1))
 }
 
+/// The address of a segment that follows `memory_end` on its own page while its file bytes stay
+/// packed after `file_end`, the address where the preceding file bytes end. A loadable segment
+/// only needs its file offset to match its address modulo the page size.
+pub(crate) fn packed_address(memory_end: u64, file_end: u64, alignment: u64) -> Option<u64> {
+    if alignment > PAGE_SIZE {
+        return align_up(memory_end, alignment);
+    }
+    align_up(memory_end, PAGE_SIZE)?.checked_add(align_up(file_end, alignment)? % PAGE_SIZE)
+}
+
 fn number(source: &LayoutSource, site: &Site, field: &str, value: &str) -> Result<u64, AsmError> {
     let parsed = if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
         u64::from_str_radix(hex, 16)

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::elf_file::ElfFile;
+use super::linker_layout::packed_address;
 use super::elf_section::static_symtab::{attach_linked_symtab, LinkedSymbol};
 use super::object_file::{
     NativeObject, NativeRelocation, NativeSectionKind, NativeSymbol, NativeSymbolDefinition,
@@ -98,7 +99,7 @@ impl ObjectLayout {
     ) -> Result<Self, String> {
         let mut layout = Self {
             groups: [prefix.to_vec(), Vec::new(), Vec::new()],
-            locations: Vec::new(), bases: [0; 3], alignments: [16; 3],
+            locations: Vec::new(), bases: [0; 3], alignments: [16, 64, 64],
             zero_fill_size: 0,
             init_array_offsets: None,
         };
@@ -177,10 +178,17 @@ impl ObjectLayout {
 
     pub fn place(&mut self, text_base: u64) -> Result<(), String> {
         self.bases[0] = align(text_base, self.alignments[0])?;
-        self.bases[1] = align(self.bases[0].checked_add(self.groups[0].len() as u64)
-            .ok_or("Object link: text address overflow")?, self.alignments[1].max(4096))?;
-        self.bases[2] = align(self.bases[1].checked_add(self.groups[1].len() as u64)
-            .ok_or("Object link: read-only address overflow")?, self.alignments[2].max(4096))?;
+        // Later groups start on their own pages while their file bytes stay packed.
+        let mut end = self.bases[0].checked_add(self.groups[0].len() as u64)
+            .ok_or("Object link: text address overflow")?;
+        for group in 1..self.groups.len() {
+            self.bases[group] = packed_address(end, end, self.alignments[group])
+                .ok_or("Object link: segment address overflow")?;
+            if !self.groups[group].is_empty() {
+                end = self.bases[group].checked_add(self.groups[group].len() as u64)
+                    .ok_or("Object link: segment address overflow")?;
+            }
+        }
         Ok(())
     }
 
@@ -563,6 +571,24 @@ mod tests {
         let bss = elf.segments().last().unwrap();
         assert_eq!(bss.file_range().1, 0);
         assert_eq!(bss.size(), 17);
+    }
+
+    #[test]
+    fn static_object_link_packs_read_only_and_data_file_bytes() {
+        let object = assemble(
+            ".text\n_start:\n la a0, constant\n ld a0, 0(a0)\n ret\n.rodata\n.align 3\nconstant:\n .dword 1\n\
+             .data\n.align 3\n .dword 2\n",
+            &["_start"],
+        );
+        let output = link_objects(&[object]).unwrap();
+        assert!(output.len() < 0x2000, "later segments share file pages: {} bytes", output.len());
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let mut end_page = 0;
+        for segment in elf.segments() {
+            assert_eq!(segment.file_range().0 % 0x1000, segment.address() % 0x1000);
+            assert!(segment.address() / 0x1000 > end_page, "segments must not share a page");
+            end_page = (segment.address() + segment.size() - 1) / 0x1000;
+        }
     }
 
     #[test]

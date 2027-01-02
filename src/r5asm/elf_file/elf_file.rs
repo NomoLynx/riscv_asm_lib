@@ -170,27 +170,15 @@ impl ElfFile {
         self.add_segment_entry(phdr, vec![], SegmentPlacement::Auto); // this is necessary because to_bytes() requires program header entry MUST have a segment
     }
 
-    /// Calculate the next segment offset based on the current program headers and their sizes, 
-    /// taking into account alignment and special segments like INTERP, DYNAMIC, and PHDR.
-    fn next_segment_offset_with_headers(&self, headers: &[ProgramHeader]) -> u64 {
-        let previous_segment_size = headers.iter()
-            .map(|x| if x.is_interp_segment() || x.is_dynamic_segment() || x.is_phdr_segment() { 0 }
-                                     else { self.round_up(x.get_file_size()) } )
-            .sum::<u64>();
-
-        // if there is a segement with zero offset, it means the elf header and phdr are already included
-        // so we do not need to add their size again
-        let contain_zero_offset = headers.iter().any(|x| x.get_file_offset() == 0);
-        if contain_zero_offset {
-            self.round_up(previous_segment_size)
-        }
-        else {
-            let r = previous_segment_size + 
-                    self.header.get_e_phoff() + 
-                    ((headers.len() + 1) as u64 * ProgramHeader::SERIALIZED_SIZE as u64);
-            
-            self.round_up(r)
-        }
+    /// The first file offset after the headers and earlier segment contents that is congruent to the
+    /// segment's virtual address modulo the page size, as loaders require.
+    fn next_segment_offset(&self, placed: &[ProgramHeader], segment: &ProgramHeader) -> u64 {
+        let headers = self.header.get_e_phoff() + (self.segment_entries.len() * ProgramHeader::SERIALIZED_SIZE) as u64;
+        let end = placed.iter()
+            .filter(|x| !(x.is_interp_segment() || x.is_dynamic_segment() || x.is_phdr_segment()) && x.get_file_size() > 0)
+            .map(|x| x.get_file_offset() + x.get_file_size())
+            .fold(self.round_up(headers), u64::max);
+        end + segment.get_virtual_address().wrapping_sub(end) % u64::from(self.alignment)
     }
 
     /// layout program headers and return the layouted program headers, 
@@ -201,7 +189,7 @@ impl ElfFile {
             let mut phdr = entry.header;
             let offset = match entry.placement {
                 SegmentPlacement::Fixed(v) => v,
-                SegmentPlacement::Auto => self.next_segment_offset_with_headers(&layout),
+                SegmentPlacement::Auto => self.next_segment_offset(&layout, &phdr),
             };
             phdr.set_file_offset(offset);
             layout.push(phdr);
