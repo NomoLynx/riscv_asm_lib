@@ -103,8 +103,8 @@ fn parse_vm_bit(inc: &Instruction, name: &str, allow_mask: bool) -> Result<u32, 
 }
 
 fn to_machine_code(vector_inc: VectorInc, offset: usize) -> MachineCode {
-    let bytes = vector_inc.to_le_bytes();
-    let raw = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let data = vector_inc.get_data();
+    let raw = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
     MachineCode::new(raw, offset)
 }
 
