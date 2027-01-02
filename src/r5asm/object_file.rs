@@ -195,6 +195,12 @@ pub fn compile_relocatable(
     let mut symbol_indices = BTreeMap::new();
     let mut section_indices = Vec::new();
     let mut high_sites = HashSet::new();
+    // Sizes recorded by `.size` directives.
+    let label_sizes: HashMap<String, u64> = program.get_sections().iter()
+        .flat_map(|section| section.get_label_offset_table().entries())
+        .filter(|entry| entry.get_symbol_size() != 0)
+        .map(|entry| (entry.get_label().name().to_string(), entry.get_symbol_size() as u64))
+        .collect();
     for section in program.get_sections() {
         let kind = section_kind(section.get_section_type());
         let Some((kind, name)) = kind else {
@@ -223,7 +229,8 @@ pub fn compile_relocatable(
                 result.symbols.push(NativeSymbol {
                     name: label.clone(),
                     kind: if kind == NativeSectionKind::Text { NativeSymbolKind::Function } else { NativeSymbolKind::Data },
-                    local: !weak && !exported.contains(label), weak, hidden: false, size: 0,
+                    local: !weak && !exported.contains(label), weak, hidden: false,
+                    size: label_sizes.get(label.as_str()).copied().unwrap_or(0),
                     definition: NativeSymbolDefinition::Section(index, item.get_offset() as u64),
                 });
             }

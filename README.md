@@ -12,6 +12,7 @@ Current crate version: **0.9.0**
 
 The current codebase includes the following updates and fixes:
 
+- **2027-01-01**: Static executables, whether assembled directly or linked from objects, now carry section headers and a `.symtab` with function sizes from `.size`, as GNU `ld` output does. `strip_symbols` or `link_objects_stripped` omits them.
 - **2026-12-31**: Added `htif_exit <imm>` / `htif_exit <reg>` macros that end bare-metal HTIF programs with the given exit code on RV32 and RV64.
 - **2026-12-27**: Refreshed the instruction audit against source and the official
   RISC-V 2026-01-20 ISA corpus. Current coverage includes `Q`, `H`, the
@@ -96,6 +97,20 @@ Floating-point conversions accept the legal rounding options `rne`, `rtz`,
 `rel` and `v0.t` are not rounding modes and are rejected on conversions rather
 than silently using the default encoding. Existing two-operand conversion
 forms retain their previous behavior.
+
+### Segment layout
+
+Loadable segments sit on separate pages. The object linkers pack their file
+bytes: each segment's address shares its file offset's position within a page.
+As with GNU `ld`, data is then not page aligned, so code that needs that must
+say `.align 12`. Data and read-only data keep at least 64-byte alignment and any
+larger `.align`.
+
+Whole-program builds keep page-aligned segments by default, which hand-written
+programs may rely on (for example for page tables at the start of `.data`). Set
+`CodeGenConfiguration::set_pack_load_segments(true)`, or the
+`PACK_LOAD_SEGMENTS` default, to pack them too. `--htif` images and linker
+scripts always keep their addresses.
 
 ---
 
@@ -624,7 +639,9 @@ The parsed assembly program model; it tracks sections, labels, relocations, and 
 
 ### `LinkerConfig`
 
-Controls ELF output such as virtual address layout, opt-in bare-metal HTIF symbol synthesis (`enable_htif`), shared-library mode, `SONAME`, and dynamic `DT_NEEDED` entries.
+Controls ELF output such as virtual address layout, opt-in bare-metal HTIF symbol synthesis (`enable_htif`), symbol-table stripping (`strip_symbols`), shared-library mode, `SONAME`, and dynamic `DT_NEEDED` entries.
+
+Static executables carry section headers (`.text`, `.rodata`, `.data`, `.bss`) and `.symtab`/`.strtab`, so `nm`, `objdump -d` and simulators can resolve symbols. Function sizes come from `.size` directives. Set `strip_symbols = true` under `[linker]` to omit them from directly built executables; HTIF programs keep theirs. When linking objects, `object_linker::link_objects_stripped` removes every symbol, including `tohost`/`fromhost`, like `ld -s`.
 
 When `enable_htif` (or `htif` in `[linker]`) is set to `true`:
 - Missing `tohost` and `fromhost` 8-byte zero-initialized objects are automatically appended to `.data` with 64-byte alignment (existing `.data` definitions are preserved without duplication).
