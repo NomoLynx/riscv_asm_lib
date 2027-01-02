@@ -615,7 +615,7 @@ The parsed assembly program model; it tracks sections, labels, relocations, and 
 
 Controls ELF output such as virtual address layout, opt-in bare-metal HTIF symbol synthesis (`enable_htif`), symbol-table stripping (`strip_symbols`), shared-library mode, `SONAME`, and dynamic `DT_NEEDED` entries.
 
-Static executables carry section headers (`.text`, `.rodata`, `.data`, `.bss`) and `.symtab`/`.strtab`, so `nm`, `objdump -d` and simulators can resolve symbols. Function sizes come from `.size` directives. Set `strip_symbols = true` under `[linker]` (or call `object_linker::link_objects_stripped`) to omit them; HTIF executables always keep them.
+Static executables carry section headers (`.text`, `.rodata`, `.data`, `.bss`) and `.symtab`/`.strtab`, so `nm`, `objdump -d` and simulators can resolve symbols. Function sizes come from `.size` directives. Set `strip_symbols = true` under `[linker]` to omit them from directly built executables; HTIF programs keep theirs. When linking objects, `object_linker::link_objects_stripped` removes every symbol, including `tohost`/`fromhost`, like `ld -s`.
 
 When `enable_htif` (or `htif` in `[linker]`) is set to `true`:
 - Missing `tohost` and `fromhost` 8-byte zero-initialized objects are automatically appended to `.data` with 64-byte alignment (existing `.data` definitions are preserved without duplication).
