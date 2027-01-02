@@ -187,7 +187,6 @@ pub fn compile_relocatable(
     let mut program = parse_asm("", config).map_err(object_error)?;
     program.append_link_unit(&mut source.clone());
     let mut config = config.clone();
-    config.set_optimize_to_compact_code(false);
     program.second_round_for_object(&mut config, &weak_symbols).map_err(object_error)?;
     let relaxable = program.linker_relaxable();
     for kind in [SectionType::Text, SectionType::Readonlydata, SectionType::Data, SectionType::Bss] {
@@ -442,16 +441,19 @@ pub fn compile_relocatable(
                     });
                     result.sections[output_index].data.extend(nop_padding(size as usize));
                 }
-                SectionItem::Directive(directive) if directive.get_name() == &DirectiveName::Align => {
+                SectionItem::Directive(directive)
+                    if matches!(directive.get_name(), DirectiveName::Align | DirectiveName::P2Align) =>
+                {
                     let size = directive.get_directive_size().map_err(object_error)?;
-                    let end = result.sections[output_index].data.len().checked_add(size)
-                        .ok_or_else(|| object_error("section size overflow"))?;
-                    result.sections[output_index].data.resize(end, 0);
-                }
-                SectionItem::Directive(directive) if directive.get_name() == &DirectiveName::P2Align => {
                     let text = result.sections[output_index].kind == NativeSectionKind::Text;
-                    let bytes = directive.p2align_padding(text).map_err(object_error)?;
-                    result.sections[output_index].data.extend(bytes);
+                    let data = &mut result.sections[output_index].data;
+                    if text {
+                        // Like GNU as, pad code with no-ops so that fall-through stays executable.
+                        data.extend(nop_padding(size));
+                    } else {
+                        let end = data.len().checked_add(size).ok_or_else(|| object_error("section size overflow"))?;
+                        data.resize(end, 0);
+                    }
                 }
                 _ => {}
             }

@@ -218,6 +218,8 @@ pub struct Instruction {
     pub(crate) symbolic_branch_target: Option<String>,
     pub(crate) far_jump_scratch: Option<String>,
     pub(crate) relaxation_enabled: bool,
+    /// Cleared by `.option norvc`: compaction must leave this instruction uncompressed.
+    pub(crate) compression_enabled: bool,
 
     pub (super) is_generate : bool,
     external_symbol : ExternalSymbol,
@@ -2439,6 +2441,7 @@ impl Instruction {
             symbolic_branch_target: None,
             far_jump_scratch: None,
             relaxation_enabled: true,
+            compression_enabled: true,
             is_generate : true,
             external_symbol : String::new(),
         }
@@ -3174,7 +3177,7 @@ impl Instruction {
     pub (crate) fn convert_to_compact_with_registers(&self, build_target:u8, regs:&Register) -> Option<Instruction> {
         use InstructionRegisterName::{Rd, Rs1, Rs2};
         let op = self.get_op_code().ok()?;
-        if !op.has_compact_equ() || !matches!(build_target, 4 | 8)
+        if !self.compression_enabled || !op.has_compact_equ() || !matches!(build_target, 4 | 8)
             || self.rel_fun.is_some() || self.option.is_some() || self.r3_name.is_some()
         {
             return None;

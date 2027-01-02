@@ -7,12 +7,13 @@ use super::object_linker::align;
 const NOP: [u8; 4] = 0x0000_0013u32.to_le_bytes();
 const C_NOP: [u8; 2] = 0x0001u16.to_le_bytes();
 
-/// `size` bytes of no-op instructions, ending in `c.nop` when `size` is not a multiple of four.
+/// `size` bytes of no-op code: a zero byte after an odd start, then `c.nop` and four-byte no-ops.
 pub(crate) fn nop_padding(size: usize) -> Vec<u8> {
-    let mut padding = NOP.repeat(size / 4);
-    if size % 4 != 0 {
-        padding.extend_from_slice(&C_NOP[..size % 4]);
+    let mut padding = vec![0; size % 2];
+    if size % 4 >= 2 {
+        padding.extend_from_slice(&C_NOP);
     }
+    padding.extend(NOP.repeat(size / 4));
     padding
 }
 

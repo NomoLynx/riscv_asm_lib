@@ -582,6 +582,10 @@ other builds. The pass checks RV32/RV64 operand legality and preserves byte
 offsets; unsupported compaction targets and relocation/symbolic control
 transfers are not silently substituted. The broader Zc parser/emitter is
 not synonymous with the compact optimizer's accepted substitution set.
+Relocatable objects are compressed under the same opt-in, using
+`R_RISCV_RVC_BRANCH`/`RVC_JUMP` for relocated branches; `call`/`tail` pairs stay
+four-byte instructions for the linker. `.option norvc` keeps the following
+instructions uncompressed, restored by `.option push`/`pop`.
 
 See the [coverage audit and human-review missing-entry list](doc/compact-optimization-audit.md)
 for the metadata contract, limitations and validation boundaries. The public
