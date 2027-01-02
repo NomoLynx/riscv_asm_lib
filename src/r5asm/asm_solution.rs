@@ -565,6 +565,15 @@ impl ASMSolution {
         }
 
         if let Some(value) = properties
+            .get("strip_symbols")
+            .or_else(|| properties.get("linker_strip_symbols"))
+        {
+            config
+                .get_linker_config_mut()
+                .set_strip_symbols(string_to_bool(value));
+        }
+
+        if let Some(value) = properties
             .get("soname")
             .or_else(|| properties.get("linker_soname"))
         {

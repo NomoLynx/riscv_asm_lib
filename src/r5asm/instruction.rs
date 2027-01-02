@@ -2954,8 +2954,14 @@ impl Instruction {
     }
 
     fn imm_str_to_u32(imm:&String) -> Result<u32, AsmError> {
-        get_u32_from_str(imm)
-            .map_err(|_| AsmError::ConversionFailed((file!(), line!()).into(), format!("convert {imm} to u32 failed")))       
+        get_u32_from_str(imm).map_err(|_| {
+            let message = if matches!(imm.as_str(), "tohost" | "fromhost") {
+                format!("`{imm}` is not defined: enable HTIF linking (--htif or enable_htif = true) or define it in .data")
+            } else {
+                format!("convert {imm} to u32 failed")
+            };
+            AsmError::ConversionFailed((file!(), line!()).into(), message)
+        })
     }
 
     fn imm_str_to_i64(imm:&String) -> Result<i64, AsmError> {
