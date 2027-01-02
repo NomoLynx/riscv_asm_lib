@@ -556,7 +556,7 @@ fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>,
         // The synthesized C entry stub gets its own `_start` symbol.
         let stub = (!has_start).then(|| NativeSymbol {
             name: "_start".to_string(), kind: NativeSymbolKind::Function, local: false, weak: false,
-            size: prefix.len() as u64, definition: NativeSymbolDefinition::Section(0, 0),
+            hidden: false, size: prefix.len() as u64, definition: NativeSymbolDefinition::Section(0, 0),
         });
         let mut symbols = linked_symbols(objects, &layout, &globals);
         symbols.extend(stub.as_ref().map(|symbol| LinkedSymbol { symbol, address: layout.bases[0] }));
@@ -1070,7 +1070,7 @@ mod tests {
         let symbol = |name: &str| elf.symbols().find(|symbol| symbol.name() == Ok(name)).unwrap();
 
         let start = symbol("_start");
-        assert_eq!((start.address(), start.size()), (elf.entry(), 16));
+        assert_eq!((start.address(), start.size()), (elf.entry(), 12)); // `call` relaxed to `jal`
         let answer = symbol("answer");
         assert!(answer.is_weak() && answer.kind() == SymbolKind::Text);
         assert_eq!((answer.size(), answer.section_index()), (20, elf.section_by_name(".text").map(|text| text.index())));
