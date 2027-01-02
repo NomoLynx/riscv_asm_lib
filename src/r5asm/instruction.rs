@@ -3672,8 +3672,10 @@ impl GenerateCode for Instruction {
             let reg_strs = regs.iter().filter_map(|x| x.map(|y| y.to_string())).collect::<Vec<String>>();
             code = format!("{code}{}", reg_strs.join(", "));
 
-            // The XLEN-dependent rev8 immediate is an encoding field, not a source operand.
-            if self.imm.is_some() && !self.name.eq_ignore_ascii_case("rev8") {
+            // These unary instructions keep their fixed immediate only for encoding.
+            if self.imm.is_some()
+                && !["rev8", "clz", "ctz", "cpop"].iter().any(|name| self.name.eq_ignore_ascii_case(name))
+            {
                 let imm = self.get_imm().unwrap();
                 if self.rel_fun.is_some() {
                     code = format!("{code}, {}( {} )", self.rel_fun.as_ref().unwrap(), imm.get_value().unwrap())
