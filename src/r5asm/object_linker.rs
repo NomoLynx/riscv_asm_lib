@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::elf_file::ElfFile;
+use super::elf_section::static_symtab::{attach_linked_symtab, LinkedSymbol};
 use super::object_file::{
-    NativeObject, NativeRelocation, NativeSectionKind, NativeSymbolDefinition,
+    NativeObject, NativeRelocation, NativeSectionKind, NativeSymbol, NativeSymbolDefinition,
+    NativeSymbolKind,
 };
 
 pub(crate) fn align(value: u64, alignment: u64) -> Result<u64, String> {
@@ -206,7 +208,35 @@ impl ObjectLayout {
 }
 
 /// Link standard RV64 LP64D relocatable objects using the project's native ELF writer.
+/// The executable carries section headers and `.symtab`, as GNU `ld` output does.
 pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
+    link_static(objects, false)
+}
+
+/// `link_objects` without section headers or a symbol table.
+pub fn link_objects_stripped(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
+    link_static(objects, true)
+}
+
+/// Defined symbols at their linked addresses: non-`.L` locals plus the winning globals.
+fn linked_symbols<'a>(
+    objects: &'a [NativeObject], layout: &ObjectLayout, globals: &BTreeMap<String, (usize, usize)>,
+) -> Vec<LinkedSymbol<'a>> {
+    let locals = objects.iter().enumerate().flat_map(|(object_index, object)| {
+        object.symbols.iter().enumerate()
+            .filter(|(_, symbol)| symbol.local && !symbol.name.is_empty() && !symbol.name.starts_with(".L"))
+            .map(move |(symbol_index, _)| (object_index, symbol_index))
+    });
+    locals.chain(globals.values().copied())
+        .filter_map(|(object_index, symbol_index)| {
+            // Symbols without a load address, such as link warnings, are omitted.
+            let address = layout.local_address(objects, object_index, symbol_index).ok()?;
+            Some(LinkedSymbol { symbol: &objects[object_index].symbols[symbol_index], address })
+        })
+        .collect()
+}
+
+fn link_static(objects: &[NativeObject], strip_symbols: bool) -> Result<Vec<u8>, String> {
     if objects.is_empty() { return Err("Object link: no input objects".to_string()); }
     let globals = defined_globals(objects)?;
     if objects.iter().any(|object| object.sections.iter().any(|section| section.kind == NativeSectionKind::LinkWarning)) {
@@ -338,6 +368,17 @@ pub fn link_objects(objects: &[NativeObject]) -> Result<Vec<u8>, String> {
         output.add_data_section_with_memory_size(
             std::mem::take(&mut layout.groups[2]).into(), data_base, memory_end - data_base,
         );
+    }
+    if !strip_symbols {
+        // The synthesized C entry stub gets its own `_start` symbol.
+        let stub = (!has_start).then(|| NativeSymbol {
+            name: "_start".to_string(), kind: NativeSymbolKind::Function, local: false, weak: false,
+            size: prefix.len() as u64, definition: NativeSymbolDefinition::Section(0, 0),
+        });
+        let mut symbols = linked_symbols(objects, &layout, &globals);
+        symbols.extend(stub.as_ref().map(|symbol| LinkedSymbol { symbol, address: layout.bases[0] }));
+        attach_linked_symtab(&mut output, &symbols, false)
+            .map_err(|error| format!("Object link: cannot write the symbol table: {error:?}"))?;
     }
     output.try_to_bytes()
 }
@@ -610,6 +651,42 @@ mod tests {
         assert_eq!(call_jalr(std::slice::from_ref(&entry)), 0x0180_80e7); // hook at entry + 24
         assert_eq!(call_jalr(&[entry.clone(), strong.clone()]), 0x0240_80e7); // hook at entry + 36
         assert_eq!(call_jalr(&[strong, entry]), 0xff80_80e7); // hook at entry - 8
+    }
+
+    #[test]
+    fn static_object_link_writes_sections_and_symbols_unless_stripped() {
+        use object::{ObjectSection, ObjectSymbol, SymbolKind};
+        let entry = assemble(
+            ".text\n_start:\n call answer\n li a7, 93\n ecall\n .size _start, .-_start\n",
+            &["_start"],
+        );
+        let helper = assemble(
+            ".text\n.weak answer\nanswer:\n la t0, value\n lw a0, 0(t0)\n j finish\nfinish:\n ret\n .size answer, .-answer\n\
+             .data\n .align 2\nvalue:\n .word 42\n",
+            &["answer"],
+        );
+        let output = link_objects(&[entry.clone(), helper.clone()]).unwrap();
+        let elf = object::File::parse(output.as_slice()).unwrap();
+        let data = elf.section_by_name(".data").unwrap();
+        let symbol = |name: &str| elf.symbols().find(|symbol| symbol.name() == Ok(name)).unwrap();
+
+        let start = symbol("_start");
+        assert_eq!((start.address(), start.size()), (elf.entry(), 16));
+        let answer = symbol("answer");
+        assert!(answer.is_weak() && answer.kind() == SymbolKind::Text);
+        assert_eq!((answer.size(), answer.section_index()), (20, elf.section_by_name(".text").map(|text| text.index())));
+        let finish = symbol("finish");
+        assert!(finish.is_local() && finish.kind() != SymbolKind::Text);
+        assert_eq!(finish.address(), answer.address() + 16);
+        assert_eq!((symbol("value").address(), symbol("value").kind()), (data.address(), SymbolKind::Data));
+
+        let stripped = link_objects_stripped(&[entry, helper]).unwrap();
+        assert_eq!(object::File::parse(stripped.as_slice()).unwrap().sections().count(), 0);
+
+        let main_only = link_objects(&[assemble(".text\nmain:\n li a0, 42\n ret\n", &["main"])]).unwrap();
+        let elf = object::File::parse(main_only.as_slice()).unwrap();
+        let stub = elf.symbols().find(|symbol| symbol.name() == Ok("_start")).unwrap();
+        assert_eq!((stub.address(), stub.size()), (elf.entry(), c_entry_stub().len() as u64));
     }
 
     #[test]
