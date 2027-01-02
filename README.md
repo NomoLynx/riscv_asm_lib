@@ -74,10 +74,15 @@ Use `.option norelax` to retain two-instruction `call`/`tail` sequences,
 including literal-offset forms; `.option relax` re-enables relaxation.
 These directives apply in source order across sections, and `.option push` /
 `.option pop` save and restore the relaxation state. An unmatched pop is an error.
-This does not disable independent assembler compression. Relocatable objects
-follow the same directives for calls within one source file; calls between
-separately assembled objects are not relaxed yet. Hand-written
+This does not disable independent assembler compression. Hand-written
 `auipc`/`jalr` pairs are never folded.
+
+Relocatable objects relax calls within one source file while assembling. Other
+`call`/`tail` pairs carry `R_RISCV_CALL_PLT` with `R_RISCV_RELAX`, and the object
+linkers shorten them, and those in GNU-built objects, to `jal` when in range.
+Text with such pairs is emitted as GNU `as` does: `R_RISCV_ALIGN` with worst-case
+padding and relocations for in-section branches, so GNU `ld` can link it too.
+Pairs that a literal PC-relative offset crosses are left unmarked.
 
 RV64 relocatable objects accept `.weak symbol[, ...]`. The static object
 linker uses a strong definition when present and resolves an undefined weak

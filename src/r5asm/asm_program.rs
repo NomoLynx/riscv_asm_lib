@@ -44,6 +44,8 @@ pub struct AsmProgram {
     sections : Vec<Section>,
     options: Vec<CodeOption>,
     leading_weak: Vec<Directive>,
+    /// Object text laid out for linker relaxation: worst-case alignment and relocated branches.
+    linker_relaxable: bool,
 }
 
 struct TextWordContext<'a> {
@@ -213,6 +215,7 @@ impl AsmProgram {
             sections,
             options,
             leading_weak,
+            linker_relaxable: false,
         })
     }
 
@@ -639,6 +642,87 @@ impl AsmProgram {
         }
     }
 
+    pub(crate) fn linker_relaxable(&self) -> bool {
+        self.linker_relaxable
+    }
+
+    /// Object text with relaxable `call`/`tail` pairs is laid out so that a linker may shrink it:
+    /// each alignment reserves its worst-case padding, which the linker trims. Literal PC-relative
+    /// offsets cannot be relocated, so pairs inside their span stay unmarked.
+    fn prepare_linker_relaxation(&mut self) -> Result<(), AsmError> {
+        for section in self.sections.iter_mut().filter(|section| section.get_section_type() == SectionType::Text) {
+            let items = section.get_all_items();
+            let is = |index: usize, name: &str, rel_fun: &str| items[index].get_inc()
+                .is_some_and(|inc| inc.name.eq_ignore_ascii_case(name)
+                    && inc.rel_fun.as_deref().is_some_and(|value| value.starts_with(rel_fun)));
+            // Only `call`/`tail` and far jumps generate a `jalr` low half without a written anchor.
+            let mut pairs = (1..items.len())
+                .filter(|&index| is(index, "jalr", "%pcrel_lo") && is(index - 1, "auipc", "%pcrel_hi")
+                    && items[index].get_inc().is_some_and(|inc| inc.relaxation_enabled && !inc.indirect_low_anchor))
+                .collect::<Vec<_>>();
+            if pairs.is_empty() {
+                continue;
+            }
+            let compressed = items.iter().filter_map(|item| item.get_inc()).any(|inc| {
+                let name = inc.name.to_ascii_lowercase();
+                name.starts_with("c.") || name.starts_with("cm.")
+            });
+            let instruction_bytes: usize = if compressed { 2 } else { 4 };
+            let mut literal_spans = Vec::new();
+            let mut unprotectable = false;
+            for item in items {
+                let Some(inc) = item.get_inc() else { continue; };
+                let name = inc.name.to_ascii_lowercase();
+                let Some(value) = inc.get_imm_value_from_imm_string() else { continue; };
+                if name == "auipc" && inc.rel_fun.is_none() {
+                    unprotectable = true;
+                } else if matches!(inc.inc_type, InstructionTypes::B | InstructionTypes::J)
+                    || matches!(name.as_str(), "c.j" | "c.jal" | "c.beqz" | "c.bnez" | "c.bltz" | "c.bgez")
+                {
+                    let offset = item.get_offset();
+                    let target = offset.saturating_add_signed(value as isize);
+                    literal_spans.push((offset.min(target), offset.max(target)));
+                }
+            }
+            // Relaxation must not change the padding inside a literal span, and deleting four-byte
+            // words preserves alignment only for code that starts on instruction boundaries.
+            unprotectable |= items.iter().filter(|item| item.get_align().is_some()).any(|item| {
+                let offset = item.get_offset();
+                offset % instruction_bytes != 0
+                    || literal_spans.iter().any(|&(start, end)| start <= offset && offset <= end)
+            });
+            if unprotectable {
+                pairs.clear();
+            }
+            pairs.retain(|&index| {
+                // Relaxation deletes the `jalr`, which must not lie inside a literal span.
+                let (jalr, end) = (items[index].get_offset(), items[index].get_offset() + 4);
+                !literal_spans.iter().any(|&(low, high)| jalr <= high && low < end)
+            });
+            let relaxable = !pairs.is_empty();
+            for (index, item) in section.get_all_items_mut().iter_mut().enumerate() {
+                if relaxable {
+                    if let Some(power) = item.get_align() {
+                        let alignment = 1usize.checked_shl(power).ok_or_else(Section::address_overflow)?;
+                        if alignment > instruction_bytes {
+                            item.reserve_padding(u32::try_from(alignment - instruction_bytes)
+                                .map_err(|_| Section::address_overflow())?);
+                        }
+                    }
+                }
+                if let Some(inc) = item.get_inc_mut() {
+                    // A pair left out of `pairs` is emitted without `R_RISCV_RELAX`.
+                    if inc.name.eq_ignore_ascii_case("jalr") && !pairs.contains(&index) {
+                        inc.relaxation_enabled = false;
+                    }
+                }
+            }
+            self.linker_relaxable |= relaxable;
+        }
+        self.update_all_section_offsets_with_text_base(0)?;
+        Ok(())
+    }
+
     fn expand_jal_to_far_pair(inc: &Instruction, label: &str) -> Result<Vec<SectionItem2>, AsmError> {
         let rd = inc.get_r0().map(|r| r.as_str()).unwrap_or("x0");
         let rd_is_zero = rd.eq_ignore_ascii_case("x0") || rd.eq_ignore_ascii_case("zero");
@@ -779,6 +863,10 @@ impl AsmProgram {
             }
         }
         self.update_all_section_offsets_with_text_base(0)?;
+
+        if !has_plt {
+            self.prepare_linker_relaxation()?;
+        }
 
         if optimize_compact {
             for section in self.sections.iter_mut().filter(|section| section.get_section_type() == SectionType::Text) {

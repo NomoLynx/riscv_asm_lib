@@ -7,8 +7,8 @@ use super::elf_section::program_header::ProgramHeader;
 use super::object_file::{
     NativeObject, NativeRelocation, NativeSymbol, NativeSymbolDefinition, NativeSymbolKind,
 };
-use super::object_linker::{align, c_entry_stub, defined_globals, grow_zeroed, object_label, patch_relocation,
-    relax_got_load, relocation_width, ObjectLayout, C_ENTRY_CALL_OFFSET};
+use super::object_linker::{align, c_entry_stub, code_definition, defined_globals, grow_zeroed, object_label,
+    patch_relocation, relax_calls, relax_got_load, relocation_width, ObjectLayout, C_ENTRY_CALL_OFFSET};
 use super::section_edit::apply_alignment;
 
 const INTERPRETER: &[u8] = b"/lib/ld-linux-riscv64-lp64d.so.1\0";
@@ -119,8 +119,6 @@ pub fn link_dynamic(
     if soname.is_some_and(|name| name.is_empty() || name.contains(['/', '\\', '\0'])) {
         return Err("Dynamic link: SONAME must be a nonempty library filename".to_string());
     }
-    let objects = apply_alignment(objects)?;
-    let objects: &[NativeObject] = &objects;
     let globals = defined_globals(objects)?;
     // Hidden definitions bind inside this module: they are never exported, imported or interposed.
     let hidden: HashSet<&str> = objects.iter().flat_map(|object| &object.symbols)
@@ -135,6 +133,25 @@ pub fn link_dynamic(
     }
     let prefix = if shared { Vec::new() } else { c_entry_stub() };
     let text_base = if shared { 0x1000 } else { 0x11000 };
+    // Calls to preemptible symbols go through PLT stubs, which follow all of the text.
+    let stub_bytes = 12 * objects.iter().flat_map(|object| object.relocations.iter().filter_map(|relocation| {
+        object.symbols.get(relocation.symbol).filter(|symbol| !direct(symbol))
+            .map(|symbol| (symbol.name.as_str(), relocation.addend))
+    })).collect::<HashSet<_>>().len() as u64;
+    let relaxed = relax_calls(objects,
+        |objects| ObjectLayout::new(objects, &prefix, text_base),
+        |layout, objects, object, relocation| {
+            let symbol = objects[object].symbols.get(relocation.symbol).ok_or("Dynamic link: invalid symbol index")?;
+            if !direct(symbol) {
+                return Ok(layout.bases[0].checked_add(layout.groups[0].len() as u64 + stub_bytes));
+            }
+            match code_definition(objects, &globals, object, relocation.symbol) {
+                Some((object, symbol)) => Ok(layout.local_address(objects, object, symbol)?.checked_add_signed(relocation.addend)),
+                None => Ok(None),
+            }
+        })?;
+    let aligned = apply_alignment(&relaxed)?;
+    let objects: &[NativeObject] = &aligned;
     let mut layout = ObjectLayout::new(objects, &prefix, text_base)?;
     let mut dynamic_names: BTreeMap<String, (NativeSymbolKind, bool)> = globals.iter()
         .filter(|(name, _)| !hidden.contains(name.as_str()))
@@ -286,7 +303,7 @@ pub fn link_dynamic(
     }
     for (key, &offset) in &plt_names {
         let displacement = i128::from(layout.bases[2] + got_names[key]) - i128::from(layout.bases[0] + offset);
-        let relocation = NativeRelocation { section: 0, offset, symbol: 0, kind: object::elf::R_RISCV_CALL, addend: 0 };
+        let relocation = NativeRelocation { section: 0, offset, symbol: 0, kind: object::elf::R_RISCV_CALL, addend: 0, relax: false };
         // The same high/low immediate fields are used by AUIPC/LD and AUIPC/JALR.
         patch_relocation(&mut layout.groups[0], offset as usize, &relocation, displacement)?;
     }
@@ -396,7 +413,7 @@ pub fn link_dynamic(
     let executable_entry = if shared { 0 } else {
         let &(object, symbol) = globals.get("main").ok_or("Dynamic link: main disappeared")?;
         let address = layout.local_address(objects, object, symbol)?;
-        let call = NativeRelocation { section: 0, offset: C_ENTRY_CALL_OFFSET as u64, symbol: 0, kind: object::elf::R_RISCV_CALL, addend: 0 };
+        let call = NativeRelocation { section: 0, offset: C_ENTRY_CALL_OFFSET as u64, symbol: 0, kind: object::elf::R_RISCV_CALL, addend: 0, relax: false };
         let value = i128::from(address) - i128::from(layout.bases[0] + C_ENTRY_CALL_OFFSET as u64);
         patch_relocation(&mut layout.groups[0], C_ENTRY_CALL_OFFSET, &call, value)?;
         layout.bases[0]
@@ -544,6 +561,26 @@ mod tests {
         let word = |index: usize| u32::from_le_bytes(text[4 * index..4 * index + 4].try_into().unwrap());
         assert_eq!(word(1) & 0x707f, 0x3003, "a preemptible symbol is loaded from its GOT slot");
         assert_eq!(word(3) & 0x707f, 0x13, "a hidden symbol's address is computed directly");
+    }
+
+    #[test]
+    fn dynamic_link_shortens_preemptible_calls_to_their_plt_stubs() {
+        let caller = assemble(".text\nanswer:\n call helper\n ret\n", &["answer"]);
+        let helper = assemble(".text\nhelper:\n ret\n", &["helper"]);
+        let bytes = link_dynamic(&[caller, helper], &[], Some("librelax.so")).unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let section = file.section_by_name(".text").unwrap();
+        let (base, text) = (section.address(), section.data().unwrap());
+        let word = |address: u64| {
+            let at = usize::try_from(address - base).unwrap();
+            u32::from_le_bytes(text[at..at + 4].try_into().unwrap())
+        };
+        let call = word(base);
+        assert_eq!(call & 0xfff, 0x0ef, "the call becomes jal ra");
+        let immediate = ((call >> 31) << 20) | (((call >> 12) & 0xff) << 12) | (((call >> 20) & 1) << 11)
+            | (((call >> 21) & 0x3ff) << 1);
+        let stub = base.wrapping_add_signed(i64::from((immediate as i32) << 11 >> 11));
+        assert_eq!(word(stub) & 0xfff, 0xe17, "the target is the PLT stub's auipc t3");
     }
 
     #[test]

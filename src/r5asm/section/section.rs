@@ -148,6 +148,9 @@ impl Section {
     }
 
     pub(crate) fn item_size_at(item: &SectionItem2, address: usize) -> Result<usize, AsmError> {
+        if let Some(padding) = item.reserved_padding() {
+            return Ok(padding as usize);
+        }
         if let Some(power) = item.get_align() {
             if power < u64::BITS {
                 if let Ok(size) = u32::try_from(calculate_padding(address as u64, power)) {

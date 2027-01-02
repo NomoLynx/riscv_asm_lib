@@ -13,6 +13,7 @@ use super::directive::DirectiveName;
 use super::elf_section::SectionType;
 use super::r5asm_pest::{SectionItem, SectionItem2};
 use super::register::Register;
+use super::section_edit::nop_padding;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeSectionKind {
@@ -66,6 +67,8 @@ pub struct NativeRelocation {
     pub symbol: usize,
     pub kind: object::elf::RelocationType,
     pub addend: i64,
+    /// Followed by `R_RISCV_RELAX`: the linker may shorten the code this relocation patches.
+    pub relax: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -103,7 +106,7 @@ pub fn append_init_array(input: &mut NativeObject, functions: &[usize]) -> Resul
     });
     input.relocations.extend(functions.iter().enumerate().map(|(index, &symbol)| NativeRelocation {
         section, offset: index as u64 * INIT_ARRAY_STRIDE, symbol,
-        kind: object::elf::R_RISCV_64, addend: 0,
+        kind: object::elf::R_RISCV_64, addend: 0, relax: false,
     }));
     Ok(())
 }
@@ -186,6 +189,7 @@ pub fn compile_relocatable(
     let mut config = config.clone();
     config.set_optimize_to_compact_code(false);
     program.second_round_for_object(&mut config, &weak_symbols).map_err(object_error)?;
+    let relaxable = program.linker_relaxable();
     for kind in [SectionType::Text, SectionType::Readonlydata, SectionType::Data, SectionType::Bss] {
         program.update_section(kind, 0);
     }
@@ -269,6 +273,28 @@ pub fn compile_relocatable(
             match item.get_item() {
                 SectionItem::Instruction(instruction) => {
                     let mut instruction = instruction.clone();
+                    // Relaxation can move code between a branch and its target, so relocate it.
+                    if relaxable && result.sections[output_index].kind == NativeSectionKind::Text
+                        && instruction.symbolic_branch_target.is_some()
+                    {
+                        if let Some(displacement) = instruction.get_imm_value_from_imm_string() {
+                            let target = offset.checked_add_signed(i64::from(displacement))
+                                .ok_or_else(|| object_error("branch target is outside its section"))?;
+                            let anchor = format!(".Lr5asm_br_{output_index}_{target}");
+                            let symbol = match symbol_indices.get(&anchor) {
+                                Some(&symbol) => symbol,
+                                None => {
+                                    add_local_symbol(&mut result, &mut symbol_indices, anchor, output_index, target)?;
+                                    result.symbols.len() - 1
+                                }
+                            };
+                            result.relocations.push(NativeRelocation {
+                                section: output_index, offset, symbol, addend: 0, relax: false,
+                                kind: branch_relocation(instruction.get_instruction_name()),
+                            });
+                            // Like GNU as, keep the tentative offset; the linker rewrites it.
+                        }
+                    }
                     if let Some(value) = instruction.get_imm().and_then(|immediate| immediate.get_value()) {
                         if instruction.rel_fun.is_none() && registers.is_register_name(&value)
                             && !symbol_indices.contains_key(&value)
@@ -276,6 +302,20 @@ pub fn compile_relocatable(
                         {
                             let value = registers.get_register_value(Some(&value)).map_err(object_error)?;
                             instruction.set_imm_value(&value.to_string());
+                        } else if instruction.get_instruction_name() == "jalr" && !instruction.indirect_low_anchor
+                            && matches!(instruction.rel_fun.as_deref(), Some("%pcrel_lo" | "%pcrel_lo_la"))
+                        {
+                            // Only `call`/`tail` and far jumps generate this low half: like GNU as,
+                            // describe the pair with one call relocation on its AUIPC.
+                            let high = result.relocations.last_mut()
+                                .filter(|r| r.section == output_index && r.offset.checked_add(4) == Some(offset)
+                                    && r.kind == object::elf::R_RISCV_PCREL_HI20)
+                                .ok_or_else(|| object_error("call has no matching AUIPC relocation"))?;
+                            high.kind = object::elf::R_RISCV_CALL_PLT;
+                            high.relax = relaxable && instruction.relaxation_enabled;
+                            instruction.set_imm_value("0");
+                            instruction.rel_fun = None;
+                            instruction.set_virtual_address(0);
                         } else if numeric_value(&value).is_none() {
                             let (name, addend) = symbolic_value(&value)
                                 .ok_or_else(|| object_error(format!("unsupported instruction expression '{value}'")))?;
@@ -291,13 +331,9 @@ pub fn compile_relocatable(
                                 Some("%pcrel_lo" | "%pcrel_lo_la") => {
                                     let source = instruction.get_r1().cloned()
                                         .ok_or_else(|| object_error("PC-relative low relocation has no base register"))?;
-                                    // A generated %pcrel_lo_la operand names the target, not an anchor.
-                                    // So does a generated call pair's `jalr`; only source-written
-                                    // indirect operands can name an AUIPC anchor.
-                                    let generated_call = instruction.get_instruction_name() == "jalr"
-                                        && !instruction.indirect_low_anchor;
-                                    let explicit_anchor = !generated_call
-                                        && instruction.rel_fun.as_deref() == Some("%pcrel_lo")
+                                    // A generated %pcrel_lo_la operand names the target, not an anchor;
+                                    // only source-written indirect operands can name an AUIPC anchor.
+                                    let explicit_anchor = instruction.rel_fun.as_deref() == Some("%pcrel_lo")
                                         && symbol_indices.get(&name).is_some_and(|&index| {
                                             matches!(result.symbols[index].definition,
                                                 NativeSymbolDefinition::Section(section, position)
@@ -333,7 +369,7 @@ pub fn compile_relocatable(
                             };
                             let symbol = ensure_symbol(&mut result, &mut symbol_indices, &weak_symbols, &relocation.1);
                             result.relocations.push(NativeRelocation {
-                                section: output_index, offset, symbol, kind: relocation.0, addend: relocation.2,
+                                section: output_index, offset, symbol, kind: relocation.0, addend: relocation.2, relax: false,
                             });
                             instruction.set_imm_value("0");
                             instruction.rel_fun = None;
@@ -369,7 +405,7 @@ pub fn compile_relocatable(
                             result.relocations.push(NativeRelocation {
                                 section: output_index, offset: offset + (index * width) as u64,
                                 symbol, kind: if width == 8 { object::elf::R_RISCV_64 } else { object::elf::R_RISCV_32 },
-                                addend,
+                                addend, relax: false,
                             });
                             *value = "0".to_string();
                         }
@@ -393,6 +429,16 @@ pub fn compile_relocatable(
                     let machine = directive.get_machine_code()
                         .ok_or_else(|| object_error("unsupported object data directive"))?;
                     result.sections[output_index].data.extend(machine.to_vec());
+                }
+                SectionItem::Directive(_) if item.reserved_padding().is_some() => {
+                    // The linker trims this worst-case padding to what the final address needs.
+                    let size = item.reserved_padding().unwrap_or_default();
+                    let symbol = push_anchor(&mut result, output_index, offset);
+                    result.relocations.push(NativeRelocation {
+                        section: output_index, offset, symbol, kind: object::elf::R_RISCV_ALIGN,
+                        addend: i64::from(size), relax: false,
+                    });
+                    result.sections[output_index].data.extend(nop_padding(size as usize));
                 }
                 SectionItem::Directive(directive) if directive.get_name() == &DirectiveName::Align => {
                     let size = directive.get_directive_size().map_err(object_error)?;
@@ -424,10 +470,19 @@ pub fn compile_relocatable(
         let symbol = ensure_symbol(&mut result, &mut symbol_indices, &weak_symbols, &address.target);
         result.relocations.retain(|relocation| relocation.section != section || relocation.offset != offset);
         result.relocations.push(NativeRelocation {
-            section, offset, symbol, kind: object::elf::R_RISCV_64, addend: address.addend,
+            section, offset, symbol, kind: object::elf::R_RISCV_64, addend: address.addend, relax: false,
         });
     }
     write_object(&result)
+}
+
+fn branch_relocation(instruction: &str) -> object::elf::RelocationType {
+    match instruction.to_ascii_lowercase().as_str() {
+        "jal" => object::elf::R_RISCV_JAL,
+        "c.j" | "c.jal" => object::elf::R_RISCV_RVC_JUMP,
+        name if name.starts_with("c.") => object::elf::R_RISCV_RVC_BRANCH,
+        _ => object::elf::R_RISCV_BRANCH,
+    }
 }
 
 fn add_local_symbol(
@@ -534,6 +589,13 @@ pub fn write_object(input: &NativeObject) -> Result<Vec<u8>, String> {
                 flags: RelocationFlags::Elf { r_type: relocation.kind },
             },
         ).map_err(object_error)?;
+        if relocation.relax {
+            // The marker follows its relocation; linkers ignore its symbol.
+            output.add_relocation(sections[relocation.section], Relocation {
+                offset: relocation.offset, symbol: symbols[relocation.symbol], addend: 0,
+                flags: RelocationFlags::Elf { r_type: object::elf::R_RISCV_RELAX },
+            }).map_err(object_error)?;
+        }
     }
     let mut bytes = output.write().map_err(object_error)?;
     if has_init_array {
@@ -678,7 +740,15 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
             let RelocationFlags::Elf { r_type: kind } = relocation.flags() else {
                 return Err(object_error("unsupported relocation encoding"));
             };
-            if kind == object::elf::R_RISCV_NONE || kind == object::elf::R_RISCV_RELAX { continue; }
+            if kind == object::elf::R_RISCV_NONE { continue; }
+            if kind == object::elf::R_RISCV_RELAX {
+                if let Some(previous) = result.relocations.last_mut()
+                    .filter(|r| r.section == *section_index && r.offset == offset)
+                {
+                    previous.relax = true;
+                }
+                continue;
+            }
             if relocation.has_implicit_addend() {
                 return Err(object_error("RISC-V input requires explicit RELA addends"));
             }
@@ -697,7 +767,7 @@ pub fn read_object(bytes: &[u8]) -> Result<NativeObject, String> {
                 _ => return Err(object_error("unsupported relocation target")),
             };
             result.relocations.push(NativeRelocation {
-                section: *section_index, offset, symbol, kind, addend: relocation.addend(),
+                section: *section_index, offset, symbol, kind, addend: relocation.addend(), relax: false,
             });
         }
     }
